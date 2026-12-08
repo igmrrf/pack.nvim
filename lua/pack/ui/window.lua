@@ -119,4 +119,42 @@ function M.create_window(config, update_ui_cb)
 	return buf_id, win_id
 end
 
+-- Ask for a dashboard filter via config.ui.filter: a function, "input"
+-- (vim.fn.input) or the default vim.ui.input. on_input gets non-nil input only.
+function M.prompt_filter(config, current, on_input)
+	local filter_type = (config and config.ui and config.ui.filter) or "default"
+	local prompt = "Filter Plugins: "
+	local function set(input)
+		if input ~= nil then
+			on_input(input)
+		end
+	end
+	if type(filter_type) == "function" then
+		filter_type({ prompt = prompt, default = current }, set)
+	elseif filter_type == "input" then
+		local ok, input = pcall(vim.fn.input, prompt, current)
+		if ok then
+			set(input)
+		end
+	else
+		vim.ui.input({ prompt = prompt, default = current }, set)
+	end
+end
+
+-- Replace the dashboard buffer's lines and highlights.
+function M.paint(buf, ns, lines, highlights)
+	vim.bo[buf].modifiable = true
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	vim.bo[buf].modifiable = false
+	vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+	for _, h in ipairs(highlights) do
+		local end_col = h.col_end
+		if end_col == -1 then
+			local line_text = lines[h.line + 1]
+			end_col = line_text and #line_text or h.col_start
+		end
+		pcall(vim.api.nvim_buf_add_highlight, buf, ns, h.hl, h.line, h.col_start, end_col)
+	end
+end
+
 return M
