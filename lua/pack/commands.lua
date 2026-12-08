@@ -13,80 +13,7 @@ function M.setup_user_command(pack_module)
 		local target = args_list[2]
 
 		if subcmd == "sync" then
-			local function do_sync(notified)
-				local checking = false
-				for _, p in pairs(state.get_plugins()) do
-					if not p.disabled and p.managed ~= false and not p.is_local then
-						if p.checking then
-							checking = true
-							break
-						end
-					end
-				end
-
-				if checking then
-					if not notified then
-						vim.notify("pack: Waiting for plugin checks to finish before syncing...", vim.log.levels.INFO)
-					end
-					vim.defer_fn(function()
-						do_sync(true)
-					end, 200)
-					return
-				end
-
-				local to_install, to_update = {}, {}
-				for name, p in pairs(state.get_plugins()) do
-					if not p.disabled and p.managed ~= false and not p.is_local then
-						if p.status == "missing" then
-							local ns = state.to_native_spec(p)
-							if ns then
-								to_install[#to_install + 1] = ns
-							end
-						elseif
-							(p.status == "installed" or p.status == "loaded") and (p.behind == nil or p.behind > 0)
-						then
-							-- behind == nil means never checked (e.g. just added, dashboard
-							-- never opened its Outdated tab) -- sync must not silently skip
-							-- it just because no one has run an outdated check yet.
-							to_update[#to_update + 1] = name
-						end
-					end
-				end
-
-				-- Clean pass: remove plugins that exist on disk / in native
-				-- vim.pack but are no longer in the user's configured specs
-				-- (i.e. managed == false, shown as "(native)" in the dashboard).
-				local to_clean = {}
-				local ok_get, managed_list = pcall(function()
-					return pack_module.native_pack.get and pack_module.native_pack.get(nil, { info = false }) or {}
-				end)
-				if ok_get and type(managed_list) == "table" then
-					local configured = state.get_plugins()
-					for _, entry in ipairs(managed_list) do
-						local name = entry.spec and entry.spec.name
-						if name and not (configured[name] and configured[name].managed) then
-							to_clean[#to_clean + 1] = name
-						end
-					end
-				end
-				for _, name in ipairs(to_clean) do
-					pcall(function()
-						vim.pack.del({ name })
-					end)
-					vim.notify("pack: Removed unused plugin " .. name)
-				end
-
-				if #to_install > 0 then
-					pack_module._install_and_load(to_install, false)
-				end
-				if #to_update > 0 then
-					require("pack.async").update_plugins(to_update)
-				end
-				if #to_install == 0 and #to_update == 0 and #to_clean == 0 then
-					vim.notify("pack: everything is up to date", vim.log.levels.INFO)
-				end
-			end
-			do_sync(false)
+			require("pack.sync").run()
 		elseif subcmd == "update" then
 			-- `:Pack update` takes 0 names (every installed plugin) or any number
 			-- of names. Everything delegates to the shared batched updater, so the
@@ -124,6 +51,10 @@ function M.setup_user_command(pack_module)
 			if #invalid > 0 then
 				vim.notify("pack: Plugin(s) not found: " .. table.concat(invalid, ", "), vim.log.levels.ERROR)
 			end
+			local sync = require("pack.sync")
+			local busy
+			names, busy = sync.partition_busy(names)
+			require("pack.status").notify_busy(busy)
 			if #names > 0 then
 				require("pack.async").update_plugins(names)
 			elseif #targets == 0 then
@@ -133,8 +64,10 @@ function M.setup_user_command(pack_module)
 			if target then
 				local p = state.get_plugins()[target]
 				if p then
-					require("pack.async").run_build_hook(p, function()
-						vim.notify("pack: Built " .. target)
+					require("pack.async").run_build_hook(p, function(skipped)
+						if not skipped then
+							vim.notify("pack: Built " .. target)
+						end
 					end)
 				else
 					vim.notify("pack: Plugin not found: " .. target, vim.log.levels.ERROR)
@@ -156,26 +89,12 @@ function M.setup_user_command(pack_module)
 				vim.notify("pack: Deleted " .. target)
 			end
 		elseif subcmd == "clean" then
-			local ok_get, managed = pcall(function()
-				return pack_module.native_pack.get and pack_module.native_pack.get(nil, { info = false }) or {}
-			end)
-			if not ok_get then
-				managed = {}
-			end
-			local configured = state.get_plugins()
-			local removed = 0
-			for _, entry in ipairs(managed) do
-				local name = entry.spec and entry.spec.name
-				if name and not (configured[name] and configured[name].managed) then
-					pcall(function()
-						vim.pack.del({ name })
-					end)
-					vim.notify("pack: Removed unused plugin " .. name)
-					removed = removed + 1
-				end
-			end
-			if removed == 0 then
+			local sync = require("pack.sync")
+			local unused = sync.unused()
+			if #unused == 0 then
 				vim.notify("pack: Already clean")
+			else
+				sync.clean(unused)
 			end
 		elseif subcmd == "restore" then
 			pack_module.native_call("restore", pack_module.native_pack.update, nil, { target = "lockfile" })

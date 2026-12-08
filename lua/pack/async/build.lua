@@ -158,56 +158,40 @@ local function run_build_step(plugin, hook, append_log_fn, cb)
 	end
 end
 
--- Run build hook(s) for a plugin.
-function M.run_build_hook(plugin, append_log_fn, done_cb)
-	done_cb = done_cb or function() end
+-- Run a plugin's build step(s) in order; cb(ok) exactly once. Tracks
+-- build_progress/last_build_line for the dashboard but never touches the base
+-- status -- pack.job owns the "building" phase and the failure outcome.
+function M.run(plugin, append_log_fn, cb)
 	local build = plugin.build
 	if not build then
-		return done_cb()
+		return cb(true)
 	end
-
-	local status_before = plugin.status
-	state.update_status(plugin.name, "building")
-	plugin.status = "building"
-	ui_update()
-	if package.loaded["pack.ui"] then
-		require("pack.ui").ensure_spinner()
-	end
-
 	local steps = type(build) == "table" and build or { build }
 	local i = 0
-	local build_failed = false
 	local function next_step(step_ok)
-		if step_ok == false then
-			build_failed = true
-		end
 		i = i + 1
-		if i > #steps or build_failed then
+		if step_ok == false or i > #steps then
 			plugin.build_progress = nil
 			plugin.last_build_line = nil
-			local became_loaded = status_before == "loaded" or plugin.status == "loaded"
-			local target_status = build_failed and "error" or (became_loaded and "loaded") or "installed"
-			state.update_status(plugin.name, target_status)
-			plugin.status = target_status
 			ui_update()
-			return done_cb()
+			return cb(step_ok ~= false)
 		end
-
-		local step_desc = type(steps[i]) == "string" and steps[i] or ("step " .. i)
 		plugin.build_progress = {
 			current = i,
 			total = #steps,
-			desc = step_desc,
+			desc = type(steps[i]) == "string" and steps[i] or ("step " .. i),
 		}
 		ui_update()
-
 		run_build_step(plugin, steps[i], append_log_fn, next_step)
 	end
 	next_step(true)
 end
 
--- Setup PackChanged autocmd for automatic build hook execution.
-function M.setup_build_hooks(run_build_hook_fn, append_log_fn)
+-- PackChanged(install|update) from native vim.pack is the native adapter's
+-- "changed" signal: it finishes the plugin's active job (or an ad-hoc one when
+-- native acted on its own, e.g. a raw vim.pack.update) with changed=true, so
+-- the post-change steps run once. A member already finished is a no-op.
+function M.setup_build_hooks()
 	local group = vim.api.nvim_create_augroup("pack_build_hooks", { clear = true })
 	vim.api.nvim_create_autocmd("PackChanged", {
 		group = group,
@@ -216,62 +200,20 @@ function M.setup_build_hooks(run_build_hook_fn, append_log_fn)
 			if not d or (d.kind ~= "install" and d.kind ~= "update") then
 				return
 			end
-			local name = d.spec and d.spec.name
-			local p = state.find_plugin(name, d.spec and d.spec.src)
+			local p = state.find_plugin(d.spec and d.spec.name, d.spec and d.spec.src)
 			if not p then
 				return
 			end
 			p.dir = d.path or p.dir
-			local function finish_update()
-				if d.kind == "update" then
-					if p.status_before_update and p.status ~= "error" then
-						state.update_status(name, p.status_before_update)
-						p.status_before_update = nil
-					end
-					p._update_had_pending = nil
-					p._update_ticks = nil
-					state.set_behind(name, 0)
-					state.set_outdated_detail(name, {})
-					ui_update()
-				end
+			local job = require("pack.job")
+			local phase, _, id = job.phase(p.name)
+			if not id then
+				id = job.request(d.kind, { p.name })
 			end
-
-			local function maybe_build()
-				if p.build then
-					run_build_hook_fn(p, finish_update)
-				else
-					finish_update()
-				end
+			if phase == nil or phase == "queued" then
+				job.start(id, p.name)
 			end
-
-			if d.kind == "install" and p.dir and vim.fn.filereadable(vim.fs.joinpath(p.dir, ".gitmodules")) == 1 then
-				append_log_fn(p, "$ git submodule update --init --recursive")
-				local ok = pcall(
-					vim.system,
-					{ "git", "submodule", "update", "--init", "--recursive" },
-					{ cwd = p.dir },
-					function(res)
-						vim.schedule(function()
-							if res.code ~= 0 then
-								vim.notify(
-									"pack: submodule init failed for "
-										.. p.name
-										.. " (exit "
-										.. tostring(res.code)
-										.. ")",
-									vim.log.levels.WARN
-								)
-							end
-							maybe_build()
-						end)
-					end
-				)
-				if not ok then
-					maybe_build()
-				end
-			else
-				maybe_build()
-			end
+			job.finish(id, p.name, { ok = true, changed = true })
 		end,
 	})
 end
