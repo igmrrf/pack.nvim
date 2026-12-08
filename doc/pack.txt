@@ -14,8 +14,9 @@ top of the native features.
 Features:
 - Native Backend: all plugins under vim.pack's directory. Every plugin
   packadd-ed explicitly.
-- Native Git, Async Probes: Clone/checkout/update/pinning by native vim.pack.
-  Concurrency-limited async git probes for dashboard.
+- Native Git, Async Probes: Clone/checkout/update/pinning by native vim.pack
+  by default (see `use_git`). Concurrency-limited async git probes for
+  dashboard.
 - Interactive UI Dashboard: floating window with real-time statuses, log
   streaming, pending-commit previews.
 - Reproducible installs: Version pinning (branch/tag/commit/semver), native
@@ -135,22 +136,58 @@ Options:
                      called for performance caching.
     `use_git`        Boolean (default false). When true, installs and updates
                      run as backgrounded `git` jobs so the UI stays responsive
-                     during large transfers. Native vim.pack still runs after
-                     each operation - cheaply, with the objects already local -
-                     purely to register plugins and keep the lockfile in sync.
-                     Pinned specs (tag/commit/version range) keep using native
-                     vim.pack directly.
+                     during large transfers.
+                     Installs: plain specs and `branch`/`tag`/`commit` pins
+                     are cloned in the background. pack.nvim then writes the
+                     lockfile entry, runs `git submodule update --init
+                     --recursive` (when `.gitmodules` exists), runs the
+                     `build` hook, and loads the plugin directly. Native
+                     `vim.pack.add` is NOT called after the clone; native
+                     adopts the plugin from the lockfile on the next startup.
+                     Only semver `version` ranges (e.g. "^1.0.0") keep the
+                     native install path.
+                     Updates: plugins tracking a branch are fast-forwarded in
+                     the background. When HEAD moves, a cheap native pass
+                     first keeps native's view in step, then pack.nvim
+                     writes the lockfile entry, initializes submodules (when
+                     `.gitmodules` exists), runs the `build` hook and clears
+                     the "behind" badge itself. pack.nvim asks native about
+                     each plugin: one cloned in the background AFTER native
+                     first read the lockfile this session (e.g. a plugin
+                     added, or a failed install retried by `:Pack sync`,
+                     later in the session) is not yet known to native
+                     vim.pack, so it skips the native pass. Plugins cloned
+                     at startup are normally known and take the normal path.
+                     A fast-forward that leaves HEAD unchanged only clears
+                     the badge (no build, no lockfile write). `tag`/`commit`/
+                     `version`-pinned plugins are updated by native vim.pack;
+                     a pinned plugin native does not know yet can only be
+                     updated after a restart (pack.nvim warns and keeps its
+                     badge). Local `dir` plugins are never updated
+                     (`:Pack update` skips them with a notice).
+                     Failed updates: native vim.pack records per-plugin
+                     update failures in "nvim-pack.log" (|stdpath()| "log")
+                     instead of raising. When a plugin with pending commits
+                     is left at the same HEAD, pack.nvim keeps its "behind"
+                     badge and pending commits and warns.
 
 ==============================================================================
 COMMANDS                                                         *pack-commands*
 
     :Pack             Open the pack.nvim dashboard.
-    :Pack sync        Update all plugins and build them (updates are batched
-                      at most 5 plugins per native call).
+    :Pack sync        Install missing plugins (retrying failed installs),
+                      update installed plugins that are behind or were never
+                      checked, and remove unused plugins (as `:Pack clean`).
+                      Updates are batched at most 5 plugins per native call.
+                      Notifies when there is nothing to do.
     :Pack update [names...] Update the given plugin(s), batched at most 5
-                      per native call, or every installed plugin when
-                      omitted. Unknown names are reported and skipped.
-    :Pack clean       Remove plugin directories no longer in configuration.
+                      per native call. When omitted, updates every managed,
+                      installed, enabled, non-local plugin (missing plugins
+                      are not installed; use `:Pack sync`). Unknown names are
+                      reported and skipped.
+    :Pack clean       Remove plugins installed in native vim.pack that are no
+                      longer in the configuration. Failures are reported per
+                      plugin.
     :Pack restore     Roll every plugin back to the native vim.pack lockfile.
     :Pack repair      Align lockfile revisions to installed HEAD commits.
     :Pack build [name] Re-run build hook for a plugin (or all plugins).
@@ -159,6 +196,13 @@ COMMANDS                                                         *pack-commands*
     :Pack profile     Show startup profile load time chart.
     :Pack diff        Show pending updates diff for outdated plugins.
     :Pack picker      Open plugin picker (snacks.picker / vim.ui.select).
+
+Plugins that already have work in flight (queued, installing, updating or
+building) are skipped by `:Pack update`, `:Pack sync`, `:Pack build`, `S`,
+`s`, `u` and `U` with a notice ("Skipping plugin(s) already in progress: ...")
+instead of being re-targeted; `c` does not fetch them. Submodule
+initialization (when `.gitmodules` exists) runs after updates that change a
+plugin as well as after installs.
 
 ==============================================================================
 DASHBOARD KEYMAPS                                                 *pack-keymaps*
@@ -174,9 +218,9 @@ In the `:Pack` dashboard, you can use the following default mappings:
     `1`/`2`/`3` - Jump directly to tab 1, 2, or 3
     `<Space>`  - Toggle selection on cursor plugin
     `v`        - Toggle selection UI mode / clear selection
-    `S`        - Sync all plugins
-    `s`        - Sync plugin under cursor
-    `C`        - Clean unmanaged plugin directories
+    `S`        - Sync all plugins (install, update, remove unused)
+    `s`        - Sync selected/cursor plugin (also removes unused)
+    `C`        - Clean unused plugins
     `d`        - Delete plugin under cursor from disk
     `D`        - Delete all disabled plugins from disk
     `x`        - Toggle disable/enable on the cursor plugin
