@@ -12,9 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # pack.nvim requires native vim.pack (Neovim 0.12+). "nightly" tracks
-        # the latest; pin an explicit 0.12.x tag once one is released.
-        neovim: [nightly]
+        # pack.nvim requires native vim.pack (Neovim 0.12+).
+        neovim: [stable]
     steps:
       - uses: actions/checkout@v4
 

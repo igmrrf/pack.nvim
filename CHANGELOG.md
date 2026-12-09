@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10] - 2026-12-09
+### Fixed
+
+- Background-git (`use_git`) updates now finish themselves once the fast-forward succeeds: status is restored, the "N behind" badge and pending-commit list are cleared, the `build` hook runs, and the new revision is written to the lockfile. Previously they waited on a `PackChanged` event that never fired and could sit at "updating…" for ~60s. A failed background update still keeps its "behind" badge.
+- Background-git installs now run `git submodule update --init --recursive` (when `.gitmodules` exists) and the spec's `build` hook after a successful clone, before the plugin is marked done.
+- Updating a plugin that is already queued, installing, updating, or building is now rejected with a notice from every entry point (`U`, `u`, `S`, `s`, `:Pack update`, `:Pack sync`), instead of starting a second update in the same worktree; `c` no longer fetches a plugin that has work in flight. All entry points use one notice: "Skipping plugin(s) already in progress: …".
+- `:Pack build` now skips a plugin that already has work in flight (with the same notice, and without the misleading "Built …" message) instead of running its build hook concurrently.
+- The Updates tab count and list no longer include a plugin whose `build` hook is running as part of an install (or `:Pack build`); only builds that follow an update are listed there.
+- `:Pack update <name>` (and `u` on a selection) on a local `dir` plugin now skips it with a notice instead of reporting a vim.pack "not installed" error or suggesting a restart; a `vim.pack.get` failure during an update is reported as an error rather than as "update after a restart".
+- The `auto_open` dashboard opens at most once per install batch and no longer steals focus or reopens after the user moves away; re-opening an already-open dashboard keeps the current filter and selection, and an auto-opened dashboard no longer auto-closes after the user interacts with it.
+- `S`, `s`, and `:Pack sync` now retry plugins whose install failed (status "error" with no directory on disk).
+- The Updates/Outdated tab no longer runs a blocking `git log` on every repaint; the fallback commit list is loaded asynchronously and cached.
+- The dashboard spinner now animates during installs and builds, and its label reflects the current activity (installing / updating / building / checking for updates).
+- Update recovery timers are bound to the update request that created them (one timer per request), so a stale timer can no longer finish a newer update of the same plugin.
+- A `version` string starting with `-` now produces a warning instead of being silently dropped, and background `git clone` passes `--` before the source/destination arguments.
+- Background lockfile write failures are now reported instead of being swallowed.
+- A background-git update that finds nothing new (HEAD unchanged) no longer re-runs the `build` hook, submodule update, or lockfile write.
+- A native update of a plugin with nothing to update now settles as soon as native returns, instead of showing "updating…" until the 30s recovery timer.
+- A native update that fails for one plugin (native only records the error in `nvim-pack.log`) no longer clears that plugin's "behind" badge: when a plugin with pending commits is left at the same HEAD, the badge and pending commits are kept and a warning points at the log. The dashboard still settles as soon as native returns.
+- A background update of a plugin that was cloned in the background earlier in the same session no longer raises "Plugin `x` is not installed" and no longer fails the other plugins in its native batch: such plugins skip the native pass (pack.nvim writes their lockfile entry and runs the build hook itself), and any plugin native rejects as not installed is retried out of the batch. A pinned plugin in that state is left for after a restart, with a warning.
+- Lockfile entries written by background installs/updates are no longer dropped or reverted when a later native pass in the same session rewrites the lockfile from its cached view.
+- `C`, `:Pack clean`, and the clean step of sync now go through the native wrapper and report failures per plugin, instead of announcing "Removed" for a plugin that was not removed; the dashboard refreshes afterwards.
+- The "nothing to do" / "up to date" sync notices are only shown when no work was actually queued, including when every target was skipped as busy.
+
+### Changed
+
+- `s` (sync selected/cursor plugin) now also removes unused plugins, matching `S` and `:Pack sync`; all three share a single sync planner.
+- Submodule initialization (`git submodule update --init --recursive`, when `.gitmodules` exists) now also runs after an update that changed a plugin (background fast-forward or native update), not only after installs.
+- Internal: in-flight install/update/build state moved into a central job module with a shared status vocabulary. Dashboard labels are unchanged; the user-visible effects (busy skips for `:Pack build`, submodules after updates, Updates-tab counting) are listed above.
+
+### Documentation
+
+- Correction to the 0.1.4 entry: with `use_git = true`, `branch` / `tag` / `commit` pins are installed by background `git clone` (and, since 0.1.5, without a follow-up native `vim.pack.add`); only semver `version` ranges keep the native install path. For updates, `tag` / `commit` / `version` pins are updated by native `vim.pack`, branch-tracking plugins in the background.
+- README and `:help pack` now describe sync's clean step, the background install/update flow, `:Pack update` with no arguments (every managed, installed, non-local plugin), the busy-plugin skip (including `:Pack build` and `c`), submodule initialization after updates, and which background clones native `vim.pack` does not know yet in the current session.
+
 ## [0.1.9] - 2026-09-02
 ### Added
 
@@ -27,6 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `S`, `s`, and `:Pack sync` now notify when there is nothing to install or update, instead of silently doing nothing when everything is already up to date.
 
+## [0.1.6] - 2026-08-25
+### Fixed
+
+- `S`, `s`, and `:Pack sync` now also update installed/loaded plugins that have never been checked for outdated status (`behind == nil`), instead of silently skipping them until an explicit outdated check (`c`, or opening the Updates tab) had run first.
+
 ## [0.1.5] - 2026-08-25
 ### Added
 
@@ -40,11 +80,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Concurrent background clones could clobber each other's lockfile entry when a blocking `git rev-parse HEAD` call interleaved with another clone's write; lockfile writes are now serialized.
 - `:Pack update`/`U`/`S` no longer re-targets a plugin that is already mid-install or mid-build, which previously could clobber its in-flight status.
 - A failed load after a successful background clone is now reported and marks the plugin as errored instead of leaving it silently stuck at "installing".
-
-## [0.1.6] - 2026-08-25
-### Fixed
-
-- `S`, `s`, and `:Pack sync` now also update installed/loaded plugins that have never been checked for outdated status (`behind == nil`), instead of silently skipping them until an explicit outdated check (`c`, or opening the Updates tab) had run first.
 
 ## [0.1.4] - 2026-08-25
 ### Added

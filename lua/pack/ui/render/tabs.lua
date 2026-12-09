@@ -1,6 +1,49 @@
 local state = require("pack.state")
+local status = require("pack.status")
 
 local M = {}
+
+-- Fallback "recent commits" for a plugin whose pending_commits haven't been
+-- populated (e.g. mid-build). Loaded once per (dir, status) via vim.system and
+-- cached, so repaints (spinner ticks every 100ms) never block on git.
+local recent_commits = {}
+
+local function recent_commits_for(p)
+	local key = p.dir .. "\0" .. tostring(status.display(p))
+	local entry = recent_commits[p.name]
+	if entry and entry.key == key then
+		return entry.commits
+	end
+	entry = { key = key, commits = nil }
+	recent_commits[p.name] = entry
+	local ok, err = pcall(
+		vim.system,
+		{ "git", "-C", p.dir, "log", "-5", "--format=%h %s (%cr)" },
+		{ text = true },
+		function(res)
+			if res.code ~= 0 or vim.trim(res.stdout or "") == "" then
+				return
+			end
+			local commits = {}
+			for cl in res.stdout:gmatch("[^\r\n]+") do
+				table.insert(commits, cl)
+			end
+			vim.schedule(function()
+				if recent_commits[p.name] ~= entry then
+					return
+				end
+				entry.commits = commits
+				if package.loaded["pack.ui"] then
+					pcall(require("pack.ui").update)
+				end
+			end)
+		end
+	)
+	if not ok then
+		vim.notify("pack.nvim: failed to read git log for " .. p.name .. ": " .. tostring(err), vim.log.levels.DEBUG)
+	end
+	return nil
+end
 
 function M.render_outdated_tab(
 	lines,
@@ -16,12 +59,7 @@ function M.render_outdated_tab(
 	local outdated = {}
 	for _, p in pairs(state.get_plugins()) do
 		if not p.disabled then
-			if
-				(p.behind and p.behind > 0)
-				or p.status == "queued_update"
-				or p.status == "updating"
-				or p.status == "building"
-			then
+			if status.is_outdated_listed(p) then
 				if matches_search_fn(p, search_term) then
 					table.insert(outdated, p)
 				end
@@ -47,14 +85,15 @@ function M.render_outdated_tab(
 		local render_checkbox = show_select_ui or has_selections or is_selected
 		local sel_prefix = render_checkbox and (is_selected and "[✓] " or "[ ] ") or ""
 		local expand_icon = expanded_plugins[p.name] and "▼" or "▶"
-		local suffix = (p.status == "updating") and "updating…"
-			or (p.status == "building") and (p.build_progress and string.format(
+		local word = status.display(p)
+		local suffix = (word == "updating") and "updating…"
+			or (word == "building") and (p.build_progress and string.format(
 				"building… [%d/%d: %s]",
 				p.build_progress.current,
 				p.build_progress.total,
 				p.build_progress.desc
 			) or "building…")
-			or (p.status == "queued_update") and "queued…"
+			or (word == "queued_update") and "queued…"
 			or ((p.behind or 0) .. " behind")
 		table.insert(
 			lines,
@@ -98,13 +137,7 @@ function M.render_outdated_tab(
 
 			local commits = p.pending_commits
 			if not commits and p.dir and p.dir ~= "" and vim.fn.isdirectory(vim.fs.joinpath(p.dir, ".git")) == 1 then
-				local git_out = vim.fn.system({ "git", "-C", p.dir, "log", "-5", "--format=%h %s (%cr)" })
-				if vim.v.shell_error == 0 and vim.trim(git_out) ~= "" then
-					commits = {}
-					for cl in git_out:gmatch("[^\r\n]+") do
-						table.insert(commits, cl)
-					end
-				end
+				commits = recent_commits_for(p)
 			end
 
 			if commits and #commits > 0 then
@@ -178,7 +211,7 @@ function M.render_disabled_tab(
 		local sel_prefix = render_checkbox and (is_selected and "[✓] " or "[ ] ") or ""
 		local expand_icon = expanded_plugins[p.name] and "▼" or "▶"
 		local tag = (p.managed == false) and "  (native)" or ""
-		local line = string.format("    %s%s %s%s (%s)", sel_prefix, expand_icon, p.name, tag, p.status)
+		local line = string.format("    %s%s %s%s (%s)", sel_prefix, expand_icon, p.name, tag, status.display(p))
 		table.insert(lines, line)
 		plugin_map[#lines] = p
 

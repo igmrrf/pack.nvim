@@ -1,4 +1,5 @@
 local state = require("pack.state")
+local status = require("pack.status")
 
 local M = {}
 
@@ -24,6 +25,17 @@ M.HELP_ITEMS = {
 	},
 }
 
+-- Tab `delta` steps away from `tab` in TAB_ORDER, wrapping around.
+function M.step(tab, delta)
+	local n = #M.TAB_ORDER
+	for i, t in ipairs(M.TAB_ORDER) do
+		if t == tab then
+			return M.TAB_ORDER[((i - 1 + delta) % n) + 1]
+		end
+	end
+	return delta < 0 and M.TAB_ORDER[n] or M.TAB_ORDER[1]
+end
+
 function M.get_tab_counts()
 	local plugins = state.get_plugins()
 	local counts = { all = 0, outdated = 0, disabled = 0 }
@@ -32,12 +44,7 @@ function M.get_tab_counts()
 			counts.disabled = counts.disabled + 1
 		else
 			counts.all = counts.all + 1
-			if
-				(p.behind and p.behind > 0)
-				or p.status == "queued_update"
-				or p.status == "updating"
-				or p.status == "building"
-			then
+			if status.is_outdated_listed(p) then
 				counts.outdated = counts.outdated + 1
 			end
 		end

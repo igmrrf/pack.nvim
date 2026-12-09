@@ -45,6 +45,8 @@ local function head_rev(dir)
 	return vim.trim(out[1])
 end
 
+M.head_rev = head_rev
+
 -- List plugins whose lockfile `rev` differs from the on-disk HEAD.
 -- Returns { { name=, expected=<lock rev>, actual=<HEAD> }, ... }, sorted by name.
 -- `opt_dir` is native's install dir (state.native_opt_dir()).

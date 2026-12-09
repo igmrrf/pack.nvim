@@ -5,9 +5,8 @@ local M = {}
 
 local log_view = nil
 
-local function plugin_is_busy(p)
-	return p and (p.status == "installing" or p.status == "updating" or p.status == "building" or p.checking == true)
-end
+local status = require("pack.status")
+local plugin_is_busy = status.is_running
 
 function M.open_popup(lines, opts)
 	opts = opts or {}
@@ -97,7 +96,7 @@ function M.show_full_details(p, current_tab)
 		table.insert(lines, "")
 		table.insert(lines, "  Update & Revision Information")
 		table.insert(lines, "  -----------------------------")
-		table.insert(lines, "  status:          " .. (p.status or "installed"))
+		table.insert(lines, "  status:          " .. (status.display(p) or "installed"))
 		table.insert(lines, "  behind:          " .. tostring(p.behind or 0) .. " commit(s)")
 		table.insert(lines, "  revision before: " .. (p.revision_before or "?"))
 		table.insert(lines, "  revision after:  " .. (p.revision_after or "?"))
@@ -120,7 +119,7 @@ function M.show_full_details(p, current_tab)
 		table.insert(lines, "  Disabled State Information")
 		table.insert(lines, "  --------------------------")
 		table.insert(lines, "  disabled:  true (persisted)")
-		table.insert(lines, "  status:    " .. (p.status or "unknown"))
+		table.insert(lines, "  status:    " .. (status.display(p) or "unknown"))
 		table.insert(lines, "  managed:   " .. tostring(p.managed ~= false))
 		table.insert(lines, "  location:  " .. (p.dir ~= "" and p.dir or "(not on disk)"))
 	else
