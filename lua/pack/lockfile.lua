@@ -16,9 +16,17 @@ function M.path()
 	return vim.fs.joinpath(vim.fn.stdpath("config"), "nvim-pack-lock.json")
 end
 
+-- The file native really uses: 'packlockfile' where that option exists.
+local function native_path()
+	local ok, path = pcall(function()
+		return vim.go.packlockfile
+	end)
+	return ok and type(path) == "string" and path ~= "" and path or M.path()
+end
+
 -- Decode the lockfile into a table, or nil (+ reason) if absent/unreadable.
-function M.read()
-	local path = M.path()
+function M.read(path)
+	path = path or M.path()
 	if vim.fn.filereadable(path) == 0 then
 		return nil, "no lockfile"
 	end
@@ -31,6 +39,34 @@ function M.read()
 		return nil, "invalid json"
 	end
 	return decoded
+end
+
+function M.read_native()
+	return M.read(native_path())
+end
+
+-- Remove the entry of `name` from native's lockfile when its revision is "":
+-- native would install the plugin and then check out nothing. Only useful before
+-- native's first call. Returns false when such an entry could not be removed.
+function M.drop_empty_rev(name)
+	local path = native_path()
+	path = vim.uv.fs_realpath(path) or path
+	local lock = M.read(path)
+	local entry = lock and lock.plugins[name]
+	if type(entry) ~= "table" or entry.rev ~= "" then
+		return true
+	end
+	lock.plugins[name] = nil
+	local tmp = path .. ".tmp"
+	local ok = pcall(function()
+		local encoded = vim.json.encode(lock, { indent = "  ", sort_keys = true })
+		assert(vim.fn.writefile(vim.split(encoded, "\n"), tmp) == 0)
+		assert(vim.uv.fs_rename(tmp, path))
+	end)
+	if not ok then
+		pcall(vim.fn.delete, tmp)
+	end
+	return ok
 end
 
 -- Current checked-out HEAD sha of a plugin dir, or nil.

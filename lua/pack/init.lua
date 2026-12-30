@@ -175,6 +175,7 @@ function M.setup(opts)
 
 	loader.init(M.config)
 	require("pack.async").setup_build_hooks()
+	require("pack.broken").reset()
 	require("pack.restart").setup(M.config.auto_restart)
 
 	-- Establish a clean state table ONCE, before the wrapper is installed, so a

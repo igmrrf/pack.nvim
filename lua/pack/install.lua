@@ -5,8 +5,13 @@
 local state = require("pack.state")
 local loader = require("pack.loader")
 local job = require("pack.job")
+local broken = require("pack.broken")
 
 local M = {}
+
+local function on_disk(name)
+	return vim.fn.isdirectory(vim.fs.joinpath(state.native_opt_dir(), name)) == 1
+end
 
 local function is_no_version_error(err)
 	return type(err) == "string" and err:find("No versions fit constraint", 1, true) ~= nil
@@ -56,15 +61,57 @@ function M.add_with_version_fallback(specs, opts)
 	return retry_ok, retry_err
 end
 
+-- Native's session cache can still list a clone we removed; it then "loads"
+-- the absent directory.
+local function load_fn(data)
+	local name = data.spec and data.spec.name
+	if not (broken.repaired[name] and vim.fn.isdirectory(data.path) == 0) then
+		loader.load_fn(data)
+	end
+end
+
 local function native_add(specs, confirm)
 	local pack = require("pack")
+	local opts = { load = load_fn, confirm = confirm, silent = true }
 	pack._in_pack_op = true
-	local ok, err = M.add_with_version_fallback(specs, { load = loader.load_fn, confirm = confirm, silent = true })
+	local ok, err = M.add_with_version_fallback(specs, opts)
+	local drop = not ok and broken.recover()
+	if ok then
+		broken.scan_passed()
+	elseif drop then
+		specs = vim.tbl_filter(function(spec)
+			return not drop[spec.name]
+		end, specs)
+		ok, err = M.add_with_version_fallback(specs, opts)
+	end
 	pack._in_pack_op = false
 	-- Native may have rewritten the lockfile from its session cache.
 	require("pack.job.steps").reassert_lockfile_entries()
 	if not ok then
 		vim.notify("pack: native vim.pack.add failed: " .. tostring(err), vim.log.levels.WARN)
+	end
+	return ok, err
+end
+
+-- Install one missing plugin. When native reports success for a clone we removed
+-- but nothing is on disk, it was called before the removal and still takes the
+-- plugin for installed: make it forget the plugin, then add it once more.
+local function native_install(spec, confirm)
+	local ok, err = native_add({ spec }, confirm)
+	if not broken.repaired[spec.name] then
+		return ok, err
+	end
+	if ok and not on_disk(spec.name) then
+		pcall(require("pack").native_pack.del, { spec.name }, { force = true })
+		ok, err = native_add({ spec }, confirm)
+		if ok and not on_disk(spec.name) then
+			ok, err = false, "restart Neovim to install it"
+		end
+	end
+	if not ok then
+		-- pack.silence drops messages that name native's module.
+		local reason = tostring(err):gsub("vim%.pack", "native")
+		vim.notify(("pack: could not reinstall %s: %s"):format(spec.name, reason), vim.log.levels.WARN)
 	end
 	return ok, err
 end
@@ -81,6 +128,9 @@ end
 -- cache doesn't know the new directory (an add() would try to re-clone);
 -- native adopts it from the lockfile on the next startup.
 local function load_cloned(spec)
+	if broken.hold_if_empty(spec.name, vim.fs.joinpath(state.native_opt_dir(), spec.name)) then
+		return
+	end
 	if not loader.load_fn then
 		pcall(vim.cmd.packadd, spec.name)
 		return
@@ -134,7 +184,7 @@ local function install_missing(id, specs, confirm)
 		end
 		-- Native: PackChanged(install) fired inside add() already finished the
 		-- member with changed=true; this is the fallback (failure / no event).
-		local ok, err = native_add({ spec }, confirm)
+		local ok, err = native_install(spec, confirm)
 		job.finish(id, spec.name, { ok = ok, err = err })
 		-- Pace synchronous native installs so they don't lock the UI.
 		if #vim.api.nvim_list_uis() == 0 then
@@ -162,10 +212,14 @@ end
 function M.install_and_load(native_specs, confirm)
 	local pack = require("pack")
 	if pack.native_pack and pack.native_pack.add and #native_specs > 0 then
+		broken.repair(native_specs)
+		native_specs = broken.without_held(native_specs)
 		local missing, present = {}, {}
 		for _, spec in ipairs(native_specs) do
 			local p = state.find_plugin(spec.name, spec.src)
 			if p and (not p.dir or p.dir == "" or vim.fn.isdirectory(p.dir) == 0) then
+				-- An entry with an empty revision makes native check out nothing.
+				require("pack.lockfile").drop_empty_rev(spec.name)
 				table.insert(missing, spec)
 			else
 				table.insert(present, spec)
@@ -173,7 +227,22 @@ function M.install_and_load(native_specs, confirm)
 		end
 
 		for _, chunk in ipairs(require("pack.delegate").chunk_array(present, 10)) do
-			native_add(chunk, confirm)
+			-- The first call may have uncovered another clone to hold back.
+			native_add(broken.without_held(chunk), confirm)
+		end
+
+		-- Native's first call can itself install plugins that have a lockfile
+		-- entry, and can uncover a broken clone: look at the disk again.
+		local n_missing, candidates = #missing, vim.list_extend(missing, present)
+		missing = {}
+		for i, spec in ipairs(candidates) do
+			local was_missing = i <= n_missing
+			local phase = job.phase(spec.name)
+			if was_missing and on_disk(spec.name) and phase ~= "queued" and phase ~= "running" then
+				native_add({ spec }, confirm)
+			elseif was_missing or (broken.repaired[spec.name] and not on_disk(spec.name)) then
+				table.insert(missing, spec)
+			end
 		end
 
 		if #missing > 0 then

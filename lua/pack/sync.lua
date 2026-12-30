@@ -104,7 +104,9 @@ local function native_entries()
 		vim.notify("pack: could not list installed plugins: " .. tostring(list), vim.log.levels.WARN)
 		return {}
 	end
-	return type(list) == "table" and list or {}
+	return vim.tbl_filter(function(entry)
+		return not (entry.spec and require("pack.broken").is_foreign(entry.spec.name))
+	end, type(list) == "table" and list or {})
 end
 
 -- Remove `names` through the native wrapper, one at a time so a failure is
