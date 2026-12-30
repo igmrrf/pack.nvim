@@ -485,6 +485,8 @@ describe("broken clone repair", function()
 end)
 
 describe("native add after a failed first call", function()
+	local live = require("pack.broken.live")
+	local orig_clones
 	local install = require("pack.install")
 	local broken = require("pack.broken")
 	local calls, orig_notify, orig_repair, orig_packpath, notes, lock
@@ -520,6 +522,11 @@ describe("native add after a failed first call", function()
 		helpers.reset()
 		broken.reset()
 		orig_notify, orig_repair, notes = vim.notify, broken.repair, {}
+		-- Specs that run in parallel really clone plugins with these names.
+		orig_clones = live.running_clones
+		live.running_clones = function()
+			return {}
+		end
 		-- A real pack path, so :packadd finds the plugins.
 		local root = vim.fn.tempname()
 		orig_packpath = vim.o.packpath
@@ -536,7 +543,7 @@ describe("native add after a failed first call", function()
 		end
 	end)
 	after_each(function()
-		vim.notify, broken.repair = orig_notify, orig_repair
+		vim.notify, broken.repair, live.running_clones = orig_notify, orig_repair, orig_clones
 		vim.o.packpath = orig_packpath
 		require("pack.lockfile").read_native = lock
 	end)

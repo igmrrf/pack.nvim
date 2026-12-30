@@ -192,6 +192,11 @@ function H.setup()
 	local shim = '#!/bin/sh\n[ "$1" = fetch ] && basename "$PWD" >> "%s"\nexec "%s" "$@"\n'
 	H.write(H.sb .. "/bin/git", shim:format(H.sb .. "/fetches", vim.fn.exepath("git")))
 	assert(uv.fs_chmod(H.sb .. "/bin/git", 493))
+	-- A clone counts as running when ANY `git clone` on the machine has its directory
+	-- name. Specs run in parallel and share names, so show only this sandbox's.
+	local ps = '#!/bin/sh\necho COMMAND\n"%s" "$@" | grep -F -- "%s"\nexit 0\n'
+	H.write(H.sb .. "/bin/ps", ps:format(vim.fn.exepath("ps"), H.sb))
+	assert(uv.fs_chmod(H.sb .. "/bin/ps", 493))
 end
 
 function H.clean()
