@@ -20,6 +20,8 @@ Unlike traditional native pack managers (like `minpac` or `paq-nvim`), **pack.nv
   * **Updates:** plugins tracking a branch are fast-forwarded in the background. When the fast-forward moves HEAD, a cheap native pass first keeps native's view in step, then pack.nvim writes the lockfile entry, initializes submodules (when `.gitmodules` exists), runs the `build` hook, and clears the "behind" badge itself. pack.nvim asks native about each plugin: one cloned in the background *after* native first read the lockfile this session (for example a plugin added, or a failed install retried by `:Pack sync`, later in the session) is not yet known to native `vim.pack`, so it skips the native pass (native adopts it on the next startup). Plugins cloned at startup are normally known to native and take the normal path. A fast-forward that leaves HEAD where it was just clears the badge (no build, no lockfile write). `tag` / `commit` / `version`-pinned plugins are updated through native `vim.pack`; a pinned plugin native does not know yet can only be updated after a restart (pack.nvim warns and keeps its badge). Local `dir` plugins are never updated (`:Pack update <local>` skips them with a notice).
   * **Failed updates keep their badge:** if a native update of a plugin with pending commits leaves HEAD where it was (native records per-plugin failures in `nvim-pack.log` under `stdpath("log")` rather than raising), pack.nvim keeps the "behind" badge and pending commits and warns, pointing at that log.
   * Bulk updates (`U`/`S`/`:Pack sync`/`:Pack update`) are batched at a maximum of 5 plugins per native call.
+* **Restart After Installs (`auto_restart`):** Off by default. With `true`, pack.nvim runs `:restart` once an install batch has finished (including build hooks) and you are in normal mode; with `"prompt"` it asks first. It never discards work: if a buffer has unsaved changes or a terminal job is running, it tells you and leaves the session alone. It does not restart when nothing was installed, and with `true` it restarts at most once for the same plugin. Your GUI must support Neovim's `restart` UI event; the built-in terminal UI does.
+* **Incomplete Clone Repair:** An install that was interrupted can leave a plugin directory without a commit, which used to keep healthy plugins from loading too. `setup()` deletes such a clone and installs the plugin again; a clone that holds other files or work of your own is moved to `<stdpath("state")>/pack.nvim/broken/<name>-<time>` instead, and is never deleted. A repository that may be your own stays where it is. See [Incomplete clones](#incomplete-clones).
 * **Interactive UI Dashboard:** A centralized floating window showing real-time plugin statuses, log streaming, and pending-commit previews for outdated plugins.
 * **Reproducible installs:** Version pinning (`branch` / `tag` / `commit` / semver `version` ranges) is resolved to a native `vim.pack` spec; native owns the lockfile, and `:Pack restore` rolls every plugin back to it.
 * **Persistent Disable State:** Disabling a plugin (via `x` in the dashboard or `set_disabled()`) persists state to `nvim-pack-extra.json` without editing your raw Lua config.
@@ -42,7 +44,11 @@ vim.g.mapleader = " "
 vim.g.maplocalleader = " "
 
 -- 2. Bootstrap pack.nvim using Neovim's native vim.pack
-vim.pack.add({ { src = "https://github.com/igmrrf/pack.nvim", branch = "main" } })
+--    (pcall: one incomplete plugin clone makes this call fail; setup() then repairs it)
+local ok, err = pcall(vim.pack.add, { { src = "https://github.com/igmrrf/pack.nvim", branch = "main" } })
+if not ok then
+  vim.notify("vim.pack.add failed: " .. tostring(err), vim.log.levels.WARN)
+end
 vim.cmd.packadd("pack.nvim")
 
 -- 3. Initialize pack.nvim with options and plugin specs
@@ -51,6 +57,7 @@ require("pack").setup({
     vim_loader = true, -- Fallback to ensure vim.loader.enable() is called if omitted
   },
   use_git = false, -- Clone/update via backgrounded `git` so the UI never blocks (semver `version` ranges still install natively)
+  auto_restart = false, -- Restart Neovim after plugins were installed: false, true, or "prompt" to ask first
   ui = {
     border = "rounded", -- Options: "single", "double", "rounded", "solid", "shadow"
     auto_open = true,  -- Automatically open dashboard float after the first plugin install completes
@@ -109,6 +116,29 @@ loader. The install location and lockfile are owned by native `vim.pack` and are
     `vim.pack.add` during an import and by a declarative spec, the first registration wins and the
     later spec's fields (`lazy`/`config`/`keys`/`opts`) are silently ignored; declare each plugin
     once, in one style.
+
+### Incomplete clones
+
+pack.nvim leaves an incomplete clone alone, and says so, when:
+
+*   a `git clone` for it is still running (quitting Neovim during an install does not stop it), or it
+    was written to in the last 30 seconds: restart Neovim later;
+*   the process list is not available (`ps` is needed), or git cannot check the clone: delete the
+    directory yourself to install the plugin again;
+*   its upstream has no commits yet;
+*   it may be a repository of your own that has no commit yet. pack.nvim takes a directory for a failed
+    install only if it looks like a `git clone` that never finished, or if one of your specs installs a
+    plugin there; once it holds files or other work, its `origin` must also be that plugin's URL. Local
+    (`dir =`) plugins are never touched, wherever and whenever you register them. `:Pack clean` and
+    `:Pack sync` skip such a directory too: delete it yourself if you do not need it.
+
+The other plugins load in all of these cases. Two limits come from calling native `vim.pack.add()`
+*before* `setup()`, as the bootstrap snippet does:
+
+*   Native itself fails on an incomplete clone that has no lockfile entry. Keep the `pcall` from the
+    bootstrap snippet around that call: without it, the error ends your `init.lua` before pack.nvim can
+    repair anything.
+*   The repaired plugin is installed at its newest revision, not at the one in the lockfile.
 
 ## 📋 Plugin Specification
 
@@ -233,7 +263,7 @@ When inside the dashboard (opened via `:Pack`), you can use the following keymap
 *   `d` - Delete the plugin under the cursor from disk.
 *   `D` - Delete all disabled plugins from disk.
 *   `x` - Toggle disable/enable for the plugin under the cursor. An already-loaded plugin requires a Neovim restart to fully unload.
-*   `c` - Check for outdated plugins (concurrency-limited `git fetch`).
+*   `c` - Check for outdated plugins (concurrency-limited `git fetch`). A plugin is checked at most once every 5 minutes, also across restarts and after a failed check; when nothing is due, `c` says so. Plugins pinned with `tag`, `commit`, or `version` are not fetched. If a server rate-limits a request, the rest of the batch is skipped with one notice. Results are kept in `<stdpath("state")>/nvim-pack-outdated.json`; deleting that file is safe and allows a new check in the next session.
 *   `u` - Update the selected or cursor plugin.
 *   `U` - Update all outdated plugins (batched at most 5 plugins per update call).
 *   `f` - Filter the dashboard by plugin name, category (`cat:lsp`), or tag (`tag:ui`).

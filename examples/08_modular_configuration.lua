@@ -6,7 +6,11 @@
 -- ============================================================================
 
 -- Bootstrap pack.nvim itself using the native package manager
-vim.pack.add({ "https://github.com/igmrrf/pack.nvim" })
+-- pcall: one incomplete plugin clone makes this call fail; setup() then repairs it.
+local ok, err = pcall(vim.pack.add, { "https://github.com/igmrrf/pack.nvim" })
+if not ok then
+  vim.notify("vim.pack.add failed: " .. tostring(err), vim.log.levels.WARN)
+end
 vim.cmd.packadd("pack.nvim")
 
 -- Initialize pack.nvim

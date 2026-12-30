@@ -3,7 +3,11 @@
 
 -- 1. Tell Neovim to download and add pack.nvim to the package path.
 -- By default, vim.pack.add installs into `<stdpath("data")>/site/pack/core/opt/<plugin>`
-vim.pack.add({ { src = "https://github.com/igmrrf/pack.nvim", branch = "main" } })
+-- pcall: one incomplete plugin clone makes this call fail; setup() then repairs it.
+local ok, err = pcall(vim.pack.add, { { src = "https://github.com/igmrrf/pack.nvim", branch = "main" } })
+if not ok then
+  vim.notify("vim.pack.add failed: " .. tostring(err), vim.log.levels.WARN)
+end
 
 -- 2. Since vim.pack.add places the plugin in `opt/`, we must manually load it
 vim.cmd("packadd pack.nvim")

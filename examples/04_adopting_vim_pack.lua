@@ -3,7 +3,11 @@
 -- config, build hooks and a dashboard on top while native vim.pack still does
 -- the actual clone/checkout/update.
 
-vim.pack.add({ "https://github.com/igmrrf/pack.nvim" })
+-- pcall: one incomplete plugin clone makes this call fail; setup() then repairs it.
+local ok, err = pcall(vim.pack.add, { "https://github.com/igmrrf/pack.nvim" })
+if not ok then
+  vim.notify("vim.pack.add failed: " .. tostring(err), vim.log.levels.WARN)
+end
 vim.cmd.packadd("pack.nvim")
 
 -- 1. Initialize pack.nvim. It replaces `vim.pack.add` with a lazy-aware wrapper
