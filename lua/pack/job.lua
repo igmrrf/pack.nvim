@@ -11,14 +11,16 @@
 --       opts.records: name -> plugin record, for plugins not in pack.state.
 --   start(job_id, name)        queued -> running.
 --   finish(job_id, name, result, on_done?) -> took_effect
---       result = { ok, changed, err, lockfile, src, dir }. Takes effect once
+--       result = { ok, changed, fetched, err, lockfile, src, dir }. Takes effect once
 --       per member; later calls, unknown or stale job ids are no-ops. Runs
 --       pack.job.steps (base-status restore, behind clearing, and when
 --       changed=true: lockfile entry, submodules, build hook), then releases
 --       the plugin and calls on_done(outcome) when it took effect.
 --   phase(name) -> nil | "queued" | "running" | "building", kind, job_id
 --   is_busy(name?)             a job owns `name` (or any plugin when nil).
---   on_settled(cb)             cb(job_id, kind) after every member finished.
+--   on_settled(cb)             cb(job_id, kind, outcomes) after every member
+--       finished. outcomes: name -> { ok, changed, err, build_ok }; changed is
+--       true only when the member succeeded and moved its worktree.
 --
 -- Invariants
 --   * at most one active job per plugin;
@@ -104,7 +106,7 @@ local function settle(j)
 	cancel_timer(j)
 	jobs[j.id] = nil
 	for _, cb in ipairs(settled_cbs) do
-		local ok, err = pcall(cb, j.id, j.kind)
+		local ok, err = pcall(cb, j.id, j.kind, j.outcomes)
 		if not ok then
 			vim.notify("pack: on_settled callback failed: " .. tostring(err), vim.log.levels.ERROR)
 		end
@@ -115,7 +117,15 @@ end
 function M.request(kind, names, opts)
 	opts = opts or {}
 	next_id = next_id + 1
-	local j = { id = next_id, kind = kind, members = {}, left = 0, opts = opts, records = opts.records }
+	local j = {
+		id = next_id,
+		kind = kind,
+		members = {},
+		outcomes = {},
+		left = 0,
+		opts = opts,
+		records = opts.records,
+	}
 	local accepted, rejected = {}, {}
 	for _, name in ipairs(names or {}) do
 		if active[name] then
@@ -162,8 +172,15 @@ function M.finish(job_id, name, result, on_done)
 		m.phase = phase
 		refresh()
 	end
-	require("pack.job.steps").run(j.kind, name, record(j, name), result or {}, set_phase, function(outcome)
+	result = result or {}
+	require("pack.job.steps").run(j.kind, name, record(j, name), result, set_phase, function(outcome)
 		j.members[name] = nil
+		j.outcomes[name] = {
+			ok = outcome.ok,
+			changed = (outcome.ok and result.changed) == true,
+			err = outcome.err,
+			build_ok = outcome.build_ok,
+		}
 		if active[name] == j.id then
 			active[name] = nil
 		end
