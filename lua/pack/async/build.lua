@@ -207,13 +207,15 @@ function M.setup_build_hooks()
 			p.dir = d.path or p.dir
 			local job = require("pack.job")
 			local phase, _, id = job.phase(p.name)
+			-- A raw native call may have been offline; our own update never is.
+			local fetched = id ~= nil
 			if not id then
 				id = job.request(d.kind, { p.name })
 			end
 			if phase == nil or phase == "queued" then
 				job.start(id, p.name)
 			end
-			job.finish(id, p.name, { ok = true, changed = true })
+			job.finish(id, p.name, { ok = true, changed = true, fetched = fetched })
 		end,
 	})
 end

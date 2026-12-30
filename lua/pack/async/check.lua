@@ -3,6 +3,7 @@
 local state = require("pack.state")
 local runtime = require("pack.async.runtime")
 local git_mod = require("pack.async.git")
+local queue = require("pack.async.queue")
 
 local M = {}
 
@@ -10,18 +11,19 @@ local function async()
 	return require("pack.async")
 end
 
--- done() is invoked exactly once when the check finishes on any path, so callers
--- can pair it with end_activity for accurate busy tracking.
+-- done(throttled) is invoked exactly once when the check finishes on any path, so
+-- callers can pair it with end_activity for accurate busy tracking. throttled is
+-- true when the server refused the fetch for sending too many.
 function M.check_outdated(plugin, done)
 	done = done or function() end
 	local finished = false
-	local function finish()
+	local function finish(throttled)
 		if finished then
 			return
 		end
 		finished = true
 		plugin.checking = nil
-		done()
+		done(throttled)
 	end
 
 	-- A plugin a job owns (mid-install/update/build) is never probed: its
@@ -46,43 +48,59 @@ function M.check_outdated(plugin, done)
 	if plugin.checking then
 		return done()
 	end
+
+	if git_mod.is_pinned(plugin) then
+		-- Never "outdated", whatever upstream has: no need to ask it.
+		state.set_behind(plugin.name, 0)
+		state.set_outdated_detail(plugin.name, {})
+		runtime.ui_update()
+		return finish()
+	end
 	plugin.checking = true
 
-	runtime.git(plugin, { "fetch" }, dir, function(fetch_code)
+	runtime.git(plugin, { "fetch" }, dir, function(fetch_code, fetch_out)
 		if fetch_code ~= 0 then
 			-- A read-only outdated probe must NEVER mutate load status. A transient
 			-- fetch failure (offline, DNS, private-repo auth prompt) would otherwise
 			-- flip a not-yet-loaded lazy plugin to "error", and loader.load
 			-- early-returns on "error" -- permanently killing that plugin's lazy
 			-- triggers for the session. Record the probe error only; "error" stays
-			-- reserved for real packadd/load failures.
-			state.set_outdated_detail(plugin.name, { error = "Upstream fetch failed" })
+			-- reserved for real packadd/load failures. What an earlier check found
+			-- (badge, pending commits) stays: it is still the best we know.
+			local throttled = git_mod.is_throttled(fetch_out)
+			state.set_check_failed(
+				plugin.name,
+				throttled and "Upstream is rate-limiting requests" or "Upstream fetch failed"
+			)
 			runtime.ui_update()
-			return finish()
+			return finish(throttled)
 		end
+		-- The commit this check compares; the stored result is tied to it.
+		local head = git_mod.rev_of(dir, "HEAD")
 
 		async().upstream_ref(plugin, dir, function(ref)
 			if not ref then
-				-- Pinned (tag/commit/version) or no resolvable upstream: not "outdated".
+				-- No resolvable upstream: not "outdated".
 				state.set_behind(plugin.name, 0)
-				state.set_outdated_detail(plugin.name, {})
+				state.set_outdated_detail(plugin.name, { head = head })
 				runtime.ui_update()
 				return finish()
 			end
 
 			runtime.git(plugin, { "rev-list", "--count", "HEAD.." .. ref }, dir, function(count_code, count_out)
-				if count_code ~= 0 then
-					return finish()
-				end
-				local behind = git_mod.parse_behind_count(count_out)
+				local behind = count_code == 0 and git_mod.parse_behind_count(count_out)
 				if not behind then
+					-- E.g. a configured branch upstream does not have. Delay this like
+					-- a failed fetch, or every dashboard open would fetch it again.
+					state.set_check_failed(plugin.name, "Could not compare with " .. ref)
+					runtime.ui_update()
 					return finish()
 				end
 				state.set_behind(plugin.name, behind)
 				runtime.ui_update()
 
 				if behind == 0 then
-					state.set_outdated_detail(plugin.name, {})
+					state.set_outdated_detail(plugin.name, { head = head })
 					return finish()
 				end
 
@@ -108,6 +126,7 @@ function M.check_outdated(plugin, done)
 								pending_commits = git_mod.parse_pending_commits(log_out)
 							end
 							state.set_outdated_detail(plugin.name, {
+								head = head,
 								revision_before = revision_before,
 								revision_after = revision_after,
 								upstream_branch = upstream_branch,
@@ -123,15 +142,76 @@ function M.check_outdated(plugin, done)
 	end)
 end
 
+-- Check every plugin that is due. Once the server throttles one fetch, the
+-- plugins still waiting are not fetched (more requests only prolong it) but
+-- delayed like the one that failed.
 function M.check_all_outdated()
 	local A = async()
+	local throttled = false
 	A.run_queued(A.outdated_targets(), function(p, done)
+		-- Asked again at its turn: another batch or session may have done it.
+		if p.checking or not queue.is_due(p) then
+			return done()
+		end
+		if throttled and not git_mod.is_pinned(p) then
+			state.set_check_failed(p.name, "Skipped: upstream is rate-limiting requests")
+			return done()
+		end
 		runtime.begin_activity()
-		A.check_outdated(p, function()
+		A.check_outdated(p, function(refused)
+			if refused and not throttled then
+				throttled = true
+				vim.notify(
+					("pack: %s was refused by upstream rate-limiting; skipping the remaining update checks for now"):format(
+						p.name
+					),
+					vim.log.levels.WARN
+				)
+			end
 			runtime.end_activity()
 			done()
 		end)
 	end, A.max_concurrency)
+	runtime.ui_update() -- outdated_targets may have restored stored results
+end
+
+-- Why a check asked for now would fetch nothing, or nil when it would.
+local function nothing_due()
+	local waiting, busy = false, false
+	for _, p in pairs(state.get_plugins()) do
+		local checkable = (p.status == "installed" or p.status == "loaded")
+			and not p.disabled
+			and not git_mod.is_pinned(p)
+			and vim.uv.fs_stat((p.dir or "") .. "/.git") ~= nil
+		if checkable then
+			local owned = require("pack.status").is_busy(p)
+			if not owned and not p.checking and queue.is_due(p) then
+				return nil
+			end
+			waiting, busy = true, busy or owned
+		end
+	end
+	if runtime.is_active() then
+		return "an update check is already running"
+	elseif busy then
+		return "nothing to check yet: plugins are still being installed or updated"
+	elseif not waiting then
+		return "nothing to check: no installed plugin follows a branch"
+	end
+	local s = async().outdated_cooldown
+	local every = s % 60 == 0 and ("%d minute%s"):format(s / 60, s == 60 and "" or "s") or ("%d seconds"):format(s)
+	return "nothing to check yet: every plugin was checked, or its check failed, recently (at most once every "
+		.. every
+		.. ")"
+end
+
+-- The `c` key: check_all_outdated, but never without a visible reaction.
+function M.check_now()
+	local reason = nothing_due()
+	M.check_all_outdated()
+	if reason then
+		vim.notify("pack: " .. reason, vim.log.levels.INFO)
+	end
 end
 
 return M
