@@ -306,7 +306,7 @@ When inside the dashboard (opened via `:Pack`), you can use the following keymap
 | **Backend Engine** | Native C (`vim.pack`) | Custom Lua engine | Native `packpath` | Native `packpath` | Custom Vimscript engine |
 | **Storage Location** | `<stdpath("data")>/site/pack/core/opt` | `<stdpath("data")>/lazy` | `<stdpath("data")>/site/pack/pckr/opt` | `<stdpath("data")>/site/pack/paq/opt` | `~/.config/nvim/plugged` |
 | **Lockfile Format** | Native `nvim-pack-lock.json` | Custom `lazy-lock.json` | Custom lockfile | None | None (snapshots) |
-| **Codebase Size** | **~2,000 lines of Lua** | ~20,000+ lines of Lua | ~3,500 lines of Lua | ~600 lines of Lua | ~2,700 lines of Vimscript |
+| **Codebase Size** | **~7,000 lines of Lua** | ~20,000+ lines of Lua | ~3,500 lines of Lua | ~600 lines of Lua | ~2,700 lines of Vimscript |
 | **Lazy Loading Triggers** | `cmd`, `event`, `ft`, `keys`, `cond` | `cmd`, `event`, `ft`, `keys`, `cond`, custom | `cmd`, `event`, `ft`, `keys`, `cond` | None (Eager / `packadd` only) | `on` (cmd), `for` (ft) |
 | **Dependency Support** | Yes (`dependencies`) | Yes (`dependencies`) | Yes (`requires`) | No | No (manual order) |
 | **Modular Specs** | Yes (`{ import = "..." }`) | Yes (`{ import = "..." }`) | No | No | No |
