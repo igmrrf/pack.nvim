@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.12] - 2027-01-02
 ### Added
 
 - Filetype-specific keymaps: an `ft` (string or list) on a single `keys` entry, or on an entry of `require("pack").map_keys()`, limits that key to buffers of those filetypes. A key's `ft` does not load the plugin when such a file is opened; pressing the key does. When the plugin has an `ft` too, the key's own decides where the key exists and the plugin's decides loading. Previously `ft` on a `keys` entry was ignored and the key was mapped globally.
