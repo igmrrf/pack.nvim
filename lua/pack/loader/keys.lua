@@ -1,5 +1,7 @@
 -- `keys` lazy-load triggers: placeholder mappings that load the plugin on
--- first press, ft-scoped (buffer-local) when the spec has `ft`.
+-- first press, ft-scoped (buffer-local) when the key or the plugin has `ft`.
+local ftkeys = require("pack.loader.ftkeys")
+
 local M = {}
 
 local KEYMAP_OPTS = {
@@ -12,24 +14,20 @@ local KEYMAP_OPTS = {
 	desc = true,
 }
 
--- Normalize a plugin-level `ft` value ("lua" or {"lua", "markdown"}) to a list.
--- Returns nil when absent so specs without it keep the global-mapping behavior.
-local function normalize_ft_list(ft)
-	if type(ft) == "string" then
-		return ft ~= "" and { ft } or nil
-	elseif type(ft) == "table" and #ft > 0 then
-		return ft
-	end
-	return nil
+-- The owner of a plugin's ft-scoped keys in ftkeys.
+local function owner_of(p)
+	return "plugin " .. p.name
 end
 
--- Normalize keymap specs to standard entry tables.
-local function normalize_key_entries(raw)
+-- Normalize keymap specs to standard entry tables. `fts` lists the filetypes the
+-- key is limited to: its own `ft`, else the plugin's; nil means a global mapping.
+local function normalize_key_entries(raw, plugin_ft)
 	local entries = {}
+	local plugin_fts = ftkeys.normalize(plugin_ft)
 	local list = type(raw) == "table" and raw or { raw }
 	for _, k in ipairs(list) do
 		if type(k) == "string" then
-			table.insert(entries, { lhs = k, rhs = nil, modes = { "n" }, opts = {} })
+			table.insert(entries, { lhs = k, rhs = nil, modes = { "n" }, opts = {}, fts = plugin_fts })
 		else
 			local modes = k.mode or "n"
 			modes = type(modes) == "table" and modes or { modes }
@@ -39,39 +37,11 @@ local function normalize_key_entries(raw)
 					opts[key] = value
 				end
 			end
-			table.insert(entries, { lhs = k[1] or k.lhs, rhs = k[2], modes = modes, opts = opts })
+			local fts = ftkeys.normalize(k.ft) or plugin_fts
+			table.insert(entries, { lhs = k[1] or k.lhs, rhs = k[2], modes = modes, opts = opts, fts = fts })
 		end
 	end
 	return entries
-end
-
-local function buf_matches_ft(fts, bufnr)
-	return vim.api.nvim_buf_is_valid(bufnr) and vim.list_contains(fts, vim.bo[bufnr].filetype)
-end
-
--- Bind a keymap ONLY into OPEN buffers whose filetype matches the plugin's
--- `ft`, and watch FileType so future matching buffers get it too. Both the
--- pre-load lazy placeholder and the post-load real mapping go through here;
--- `make_opts` receives the target bufnr and must return the full
--- vim.keymap.set opts (including `buffer = bufnr`, so no other filetype ever
--- sees the key).
-local function bind_ft_scoped(ft_group, fts, modes, lhs, rhs, make_opts)
-	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-		if buf_matches_ft(fts, bufnr) then
-			for _, mode in ipairs(modes) do
-				vim.keymap.set(mode, lhs, rhs, make_opts(bufnr))
-			end
-		end
-	end
-	vim.api.nvim_create_autocmd("FileType", {
-		group = ft_group,
-		pattern = fts,
-		callback = function(args)
-			for _, mode in ipairs(modes) do
-				vim.keymap.set(mode, lhs, rhs, make_opts(args.buf))
-			end
-		end,
-	})
 end
 
 -- Set up keymaps for lazy or loaded plugin.
@@ -80,23 +50,24 @@ end
 -- it silently instead of warning "nothing to bind".
 function M.setup_keys(p, load_cb, opts)
 	opts = opts or {}
-	local entries = normalize_key_entries(p.keys)
+	local entries = normalize_key_entries(p.keys, p.ft)
 
-	-- A plugin-level `ft` scopes EVERY key entry to matching buffers: no global
-	-- mapping is ever created for this plugin's keys. The lazy placeholder only
-	-- exists in matching filetypes (so pressing it elsewhere does nothing), and
-	-- after load the real mapping stays buffer-local to them as well.
-	-- One augroup per plugin, recreated fresh (clear=true) on each setup_keys
-	-- call so the post-load rebind pass replaces the placeholder autocmds
-	-- instead of stacking on top of them.
-	local fts = normalize_ft_list(p.ft)
-	local ft_group
-	if fts then
-		ft_group = vim.api.nvim_create_augroup("pack_trigger_keys_ft_" .. p.name, { clear = true })
+	-- An entry with `fts` is never bound globally: the lazy placeholder only
+	-- exists in matching filetypes (so pressing the key elsewhere does nothing),
+	-- and after load the real mapping stays buffer-local to them as well. Start
+	-- fresh, so the post-load rebind pass replaces the placeholders and a repeated
+	-- setup() replaces what the previous one bound.
+	local owner = owner_of(p)
+	ftkeys.clear(owner)
+	for _, entry in ipairs(entries) do
+		if entry.fts then
+			ftkeys.watch(owner, "pack_trigger_keys_ft_" .. p.name)
+			break
+		end
 	end
 
 	for _, entry in ipairs(entries) do
-		local lhs = entry.lhs
+		local lhs, fts = entry.lhs, entry.fts
 		if not lhs then
 			vim.notify("pack: '" .. p.name .. "' has a keys entry with no lhs - skipping", vim.log.levels.WARN)
 		elseif p.status == "loaded" then
@@ -112,11 +83,7 @@ function M.setup_keys(p, load_cb, opts)
 					)
 				end
 			elseif fts then
-				-- Loaded with an ft-scoped key: bind the real mapping buffer-locally,
-				-- only into matching filetypes, and keep honoring future buffers.
-				bind_ft_scoped(ft_group, fts, entry.modes, lhs, entry.rhs, function(bufnr)
-					return vim.tbl_extend("force", entry.opts, { buffer = bufnr })
-				end)
+				ftkeys.bind(owner, fts, entry.modes, lhs, entry.rhs, entry.opts)
 			else
 				for _, mode in ipairs(entry.modes) do
 					vim.keymap.set(mode, lhs, entry.rhs, entry.opts)
@@ -169,13 +136,7 @@ function M.setup_keys(p, load_cb, opts)
 			placeholder_base.expr = nil
 			placeholder_base.replace_keycodes = nil
 			if fts then
-				-- Lazy + ft-scoped: NO global placeholder. The key exists only in
-				-- buffers whose filetype matches the plugin's `ft`, which is exactly
-				-- where pressing it may load the plugin ("keys adhere to ft before
-				-- loading").
-				bind_ft_scoped(ft_group, fts, entry.modes, lhs, trigger, function(bufnr)
-					return vim.tbl_extend("force", placeholder_base, { buffer = bufnr })
-				end)
+				ftkeys.bind(owner, fts, entry.modes, lhs, trigger, placeholder_base)
 			else
 				for _, mode in ipairs(entry.modes) do
 					vim.keymap.set(mode, lhs, trigger, placeholder_base)
@@ -185,24 +146,41 @@ function M.setup_keys(p, load_cb, opts)
 	end
 end
 
--- Delete every lazy/real mapping for p.keys (buffer-local ones in every buffer).
+-- Delete every lazy/real mapping for p.keys (ft-scoped ones in every buffer).
 function M.remove_keys(p)
+	ftkeys.clear(owner_of(p))
 	if not p.keys then
 		return
 	end
-	local fts = normalize_ft_list(p.ft)
-	for _, entry in ipairs(normalize_key_entries(p.keys)) do
-		for _, mode in ipairs(entry.modes) do
-			if fts then
-				-- The mapping is buffer-local: sweep every buffer for it.
-				for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-					if vim.api.nvim_buf_is_valid(bufnr) then
-						pcall(vim.keymap.del, mode, entry.lhs, { buffer = bufnr })
-					end
-				end
-			else
+	for _, entry in ipairs(normalize_key_entries(p.keys, p.ft)) do
+		if not entry.fts then
+			for _, mode in ipairs(entry.modes) do
 				pcall(vim.keymap.del, mode, entry.lhs)
 			end
+		end
+	end
+end
+
+-- Register keymaps that belong to no plugin; see map_keys() in lua/pack/init.lua.
+function M.map_keys(keys)
+	local watching = false
+	for _, k in ipairs(keys) do
+		local opts = {}
+		for key, value in pairs(k) do
+			if type(key) == "string" and key ~= "mode" and key ~= "ft" then
+				opts[key] = value
+			end
+		end
+		local mode = k.mode or "n"
+		local fts = ftkeys.normalize(k.ft)
+		if fts then
+			if not watching then
+				watching = true
+				ftkeys.watch("map_keys", "pack_map_keys_ft")
+			end
+			ftkeys.bind("map_keys", fts, mode, k[1], k[2], opts)
+		else
+			vim.keymap.set(mode, k[1], k[2], opts)
 		end
 	end
 end

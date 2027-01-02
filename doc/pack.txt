@@ -103,7 +103,8 @@ supported for each plugin spec:
   keys           (string|table) Keymap lazy-load triggers. When the spec also
                  sets `ft`, the keymaps are never bound globally: they exist
                  only buffer-locally in buffers with a matching filetype,
-                 before the plugin loads and after.
+                 before the plugin loads and after. A single key can have
+                 its own `ft`; see |pack-filetype-keymaps|.
   module         (string) Custom module name for require() tracking.
   dependencies   (table) Dependent plugin specs.
   init           (function) Callback executed before plugin load.
@@ -117,6 +118,32 @@ supported for each plugin spec:
   version        (string) Semver version to pin.
   category       (string) Category metadata for dashboard filtering.
   tags           (table) Custom tags for dashboard filtering.
+
+                                                       *pack-filetype-keymaps*
+Give a key its own `ft` (string or list) and it exists only in buffers of
+those filetypes: >lua
+    {
+      "user/runner.nvim",
+      keys = {
+        { "<leader>r", "<cmd>Run<cr>", ft = "lua" },
+        { "<leader>r", "<cmd>RunModule<cr>", ft = { "python", "ruby" } },
+        { "<leader>x", "<cmd>RunLast<cr>" }, -- everywhere
+      },
+    }
+<
+- A key's `ft` does not load the plugin when such a file is opened; pressing
+  the key does. The plugin's own `ft` still loads it.
+- If both are set, the key's `ft` decides where that key exists and the
+  plugin's `ft` decides when the plugin loads. Keys without `ft` use the
+  plugin's.
+- The key goes away when a buffer's filetype changes to one that does not
+  match. A global mapping of the same key keeps working in all other buffers.
+- `ft` matches like the pattern of a |FileType| autocmd: "java*" works, and a
+  buffer with the filetype "lua.doc" matches "lua.doc" or "lua*", not "lua".
+- If the same key is mapped twice for one filetype, the mapping registered
+  last wins. A plugin registers its keys again when it loads.
+
+For keys that belong to no plugin, use `ft` in |pack-map-keys|.
 
 ==============================================================================
 CONFIGURATION                                                *pack-configuration*
@@ -265,8 +292,18 @@ require("pack").setup(opts)
 require("pack").add(specs)
     Dynamically add new plugin specs after setup.
 
+                                                               *pack-map-keys*
 require("pack").map_keys(keys)
-    Helper to manually register lazy keymaps.
+    Register keymaps that belong to no plugin. Each entry is
+    `{ lhs, rhs, mode = ..., ft = ..., ... }`; `mode` defaults to "n" and
+    other named fields are options for |vim.keymap.set()|. With `ft` (string
+    or list), the key exists only in buffers of those filetypes, by the rules
+    in |pack-filetype-keymaps|: >lua
+    require("pack").map_keys({
+      { "<leader>e", "<cmd>Oil<cr>", desc = "Open Oil" },
+      { "<leader>t", "<cmd>!go test ./...<cr>", ft = "go" },
+    })
+<
 
 require("pack.state").set_disabled(name, disabled)
     Programmatically toggle the disabled state of a plugin by name.

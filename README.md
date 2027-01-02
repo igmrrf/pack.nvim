@@ -26,7 +26,7 @@ Unlike traditional native pack managers (like `minpac` or `paq-nvim`), **pack.nv
 * **Reproducible installs:** Version pinning (`branch` / `tag` / `commit` / semver `version` ranges) is resolved to a native `vim.pack` spec; native owns the lockfile, and `:Pack restore` rolls every plugin back to it.
 * **Persistent Disable State:** Disabling a plugin (via `x` in the dashboard or `set_disabled()`) persists state to `nvim-pack-extra.json` without editing your raw Lua config.
 * **Performance Caching:** Pre-compiles lazy plugins' `ftdetect` files into a single cache block, sourced at startup so their filetypes are detected before the plugin loads.
-* **Lazy Loading:** Supports `cmd`, `event` (with patterns), `ft` (filetype), and `keys` (keymap) triggers to load plugins right when you need them. When a spec sets both `ft` and `keys`, the keymaps are never bound globally — they exist only in buffers whose filetype matches, before and after the plugin loads.
+* **Lazy Loading:** Supports `cmd`, `event` (with patterns), `ft` (filetype), and `keys` (keymap) triggers to load plugins right when you need them. When a spec sets both `ft` and `keys`, the keymaps are never bound globally — they exist only in buffers whose filetype matches, before and after the plugin loads. A single key can have its own `ft` too (see [Filetype-specific keymaps](#filetype-specific-keymaps)).
 * **Modular Configuration:** Keep your config clean by using `{ import = "plugins" }` to split specs across multiple files.
 * **Fine-Grained Loading Control:** Toggle plugins with `enabled` or `cond`, and guarantee eager-load order using `priority`.
 * **Help Tags:** `:help` tags are generated automatically for every managed plugin's `doc/` directory on load.
@@ -158,7 +158,7 @@ Plugin specifications can be defined as shorthand strings (`"owner/repo"`), tabl
 | `ft` | `string\|table` | Filetype(s) that trigger lazy loading. |
 | `event` | `string\|table` | Autocmd event(s) or pattern(s) that trigger lazy loading (e.g. `"BufReadPre"`). |
 | `pattern` | `string\|table` | Pattern filter string or table for autocmd `event` lazy triggers. |
-| `keys` | `string\|table` | Keymap shortcut(s) that trigger lazy loading or register keybindings. Combined with `ft`, the keymaps are scoped buffer-locally to matching filetypes instead of being bound globally. |
+| `keys` | `string\|table` | Keymap shortcut(s) that trigger lazy loading or register keybindings. Combined with `ft`, the keymaps are scoped buffer-locally to matching filetypes instead of being bound globally. An `ft` on a single key does the same for that key only; see [Filetype-specific keymaps](#filetype-specific-keymaps). |
 | `module` | `string` | Custom module name for `require()` trigger tracking. |
 | `dependencies` | `table` | List of dependent plugin specs loaded prior to this plugin. |
 | `init` | `fun(plugin)` | Callback executed BEFORE the plugin is loaded (useful for setting `vim.g` options). |
@@ -172,6 +172,33 @@ Plugin specifications can be defined as shorthand strings (`"owner/repo"`), tabl
 | `category` | `string` | Category metadata tag for filtering in the dashboard (`/cat:lsp`). |
 | `tags` | `string\|table` | Custom tag string or table of tags for dashboard filtering (`/tag:ui`). |
 
+### Filetype-specific keymaps
+
+Give a key its own `ft` (string or list) and it exists only in buffers of those filetypes:
+
+```lua
+{
+  "user/runner.nvim",
+  keys = {
+    { "<leader>r", "<cmd>Run<cr>", ft = "lua" },                -- only in Lua buffers
+    { "<leader>r", "<cmd>RunModule<cr>", ft = { "python", "ruby" } }, -- same key, other filetypes
+    { "<leader>x", "<cmd>RunLast<cr>" },                        -- everywhere
+  },
+}
+```
+
+*   A key's `ft` does not load the plugin when such a file is opened; pressing the key does. The
+    plugin's own `ft` still loads it.
+*   If both are set, the key's `ft` decides where that key exists and the plugin's `ft` decides when
+    the plugin loads. Keys without `ft` use the plugin's.
+*   The key goes away when a buffer's filetype changes to one that does not match. A global mapping
+    of the same key keeps working in all other buffers.
+*   `ft` matches like the pattern of a `FileType` autocmd, so `"java*"` works.
+*   If the same key is mapped twice for one filetype, the mapping registered last wins. A plugin
+    registers its keys again when it loads.
+
+For keys that belong to no plugin, use the same field in `map_keys` (below).
+
 ## 🔌 Lua API
 
 pack.nvim exposes programmatic Lua helper functions for configuration and key mapping:
@@ -183,6 +210,7 @@ pack.nvim exposes programmatic Lua helper functions for configuration and key ma
   require("pack").map_keys({
     { "<leader>e", "<cmd>Oil<cr>", desc = "Open Oil" },
     { "<leader>gg", function() require("snacks").lazygit() end, desc = "Lazygit", mode = { "n", "v" } },
+    { "<leader>t", "<cmd>!go test ./...<cr>", desc = "Go tests", ft = "go" }, -- only in Go buffers
   })
   ```
 * **`require("pack.state").set_disabled(name, disabled)`**: Programmatically enables or disables a plugin and persists state to `nvim-pack-extra.json`.
