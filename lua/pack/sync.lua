@@ -17,9 +17,16 @@ local function eligible(p)
 end
 
 -- Installed/loaded and either behind or never checked (behind == nil): sync
--- must not silently skip a plugin just because no outdated check ran yet.
+-- must not silently skip a plugin just because no outdated check ran yet. An
+-- "up to date" restored from an earlier session counts only while it is recent.
 function M.is_updatable(p)
-	return (p.status == "installed" or p.status == "loaded") and (p.behind == nil or p.behind > 0)
+	if p.status ~= "installed" and p.status ~= "loaded" then
+		return false
+	end
+	if p.behind == nil or p.behind > 0 then
+		return true
+	end
+	return p.check_restored == true and not require("pack.async.queue").in_cooldown(p.checked_at)
 end
 
 local function default_dir_exists(dir)
@@ -97,7 +104,9 @@ local function native_entries()
 		vim.notify("pack: could not list installed plugins: " .. tostring(list), vim.log.levels.WARN)
 		return {}
 	end
-	return type(list) == "table" and list or {}
+	return vim.tbl_filter(function(entry)
+		return not (entry.spec and require("pack.broken").is_foreign(entry.spec.name))
+	end, type(list) == "table" and list or {})
 end
 
 -- Remove `names` through the native wrapper, one at a time so a failure is
@@ -112,6 +121,7 @@ function M.clean(names)
 			if p and not p.managed then
 				state.remove_plugin(name)
 			end
+			require("pack.state.checks").forget(name)
 			table.insert(removed, name)
 			vim.notify("pack: Removed unused plugin " .. name)
 		else
@@ -197,6 +207,7 @@ function M.run(opts)
 				return
 			end
 		end
+		state.refresh_checks(opts.names) -- stored results, possibly from another session
 		local plan = M.plan(targets(opts.names), {
 			native_entries = native_entries(),
 			configured = state.get_plugins(),

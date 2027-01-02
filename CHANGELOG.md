@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.11] - 2027-01-02
+### Added
+
+- `auto_restart` option (`false` by default, `true`, or `"prompt"`): restart Neovim with `:restart` once an install batch, including build hooks, has finished. Unsaved buffers and running terminal jobs are never discarded: you get a notice instead. Batches in which nothing was installed never restart, and `true` restarts at most once for the same plugin.
+- Outdated-check results are remembered across restarts in `stdpath("state")/nvim-pack-outdated.json`: the "N behind" badge and pending commits come back without a new fetch, and the 5-minute delay between checks of a plugin also holds after a restart. A result is dropped once the plugin's HEAD has moved, and an update that could not reach upstream is not remembered as "up to date".
+- `c` now says why when no plugin is due for a check, instead of doing nothing. The automatic checks (opening the dashboard or its Updates tab) stay silent.
+
+### Changed
+
+- Plugins pinned with `tag`, `commit`, or `version` (and no `branch`) are no longer fetched by outdated checks.
+- When a server rate-limits an outdated check, the remaining checks of that batch are skipped with one notice.
+- A failed outdated check is not retried for 5 minutes and no longer clears the pending-commit list.
+- `require("pack.async").outdated_cooldown` (seconds, default 300) now takes effect when changed.
+
+### Fixed
+
+- One incomplete plugin clone (an install that was killed) no longer stops healthy plugins from loading. `setup()` finds clones without a commit before it calls native `vim.pack`, deletes them, and installs the plugin again. A clone that contains other files or work of your own is moved to `stdpath("state")/pack.nvim/broken/` instead, and the warning names the path.
+- A directory without a commit that may be your own repository (for example a `dir =` plugin registered after the first install) is left where it is, with a notice unless it is registered as a local plugin, and `:Pack clean` and `:Pack sync` skip it.
+- A clone that git may still be writing (for example after quitting Neovim during an install) is left alone with a notice, and the other plugins load.
+- A plugin whose upstream has no commits is reported instead of being shown as loaded.
+- With `use_git = true`, a plugin that has a lockfile entry but no directory no longer ends in "error" when native reinstalls it first.
+- Loading or disabling a lazy plugin inside `:silent!` no longer leaves `E367: No such group` in `v:errmsg` (#9).
+
+### Documentation
+
+- README and `:help pack` now describe `auto_restart`, when outdated checks run, and what happens to incomplete clones (`:help pack-incomplete-clones`), including the limits when native `vim.pack.add()` is called before `setup()`.
+- The bootstrap snippet (README, `:help pack-setup`, examples) now wraps `vim.pack.add()` in `pcall`, so an incomplete clone can no longer end `init.lua` before `setup()` repairs it. Existing configs need the same change.
+
 ## [0.1.10] - 2026-12-09
 ### Fixed
 

@@ -16,6 +16,9 @@ M.config = {
 	-- updates still finish with a cheap native pass (objects already local)
 	-- to keep native's lockfile view in step.
 	use_git = false,
+	-- Restart Neovim (:restart) once an install batch has settled: false, true,
+	-- or "prompt" to ask first. Never with unsaved work; see lua/pack/restart.lua.
+	auto_restart = false,
 	plugins = {},
 	ui = {
 		border = "rounded",
@@ -172,6 +175,8 @@ function M.setup(opts)
 
 	loader.init(M.config)
 	require("pack.async").setup_build_hooks()
+	require("pack.broken").reset()
+	require("pack.restart").setup(M.config.auto_restart)
 
 	-- Establish a clean state table ONCE, before the wrapper is installed, so a
 	-- re-setup()/test starts fresh and any nested vim.pack.add during load_plugins

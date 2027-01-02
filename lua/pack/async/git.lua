@@ -93,11 +93,92 @@ function M.parse_pending_commits(output)
 	return vim.iter(output:gmatch("([^\r\n]+)")):totable()
 end
 
+-- Pinned to a revision: nothing upstream can make it "outdated". A `branch`
+-- wins over the other fields, as in upstream_ref.
+function M.is_pinned(plugin)
+	return not plugin.branch and (plugin.tag or plugin.commit or plugin.version or plugin.sem_version) ~= nil
+end
+
+local THROTTLE_PATTERNS = { "error: 429", "http 429", "too many requests", "rate limit", "throttl" }
+
+-- Whether failed git output says the server is throttling us. Quoted text, URLs
+-- and ref updates are dropped first: a repository or branch may be named that.
+function M.is_throttled(output)
+	if type(output) ~= "string" then
+		return false
+	end
+	local text = output:lower():gsub("'[^'\n]*'", ""):gsub("%a[%w+.-]*://%S+", ""):gsub("[^\n]* %-> [^\n]*", "")
+	return vim.iter(THROTTLE_PATTERNS):any(function(p)
+		return text:find(p, 1, true) ~= nil
+	end)
+end
+
+function M.read_file(path)
+	local fd = vim.uv.fs_open(path, "r", 0)
+	if not fd then
+		return nil
+	end
+	local st = vim.uv.fs_fstat(fd)
+	local data = st and vim.uv.fs_read(fd, st.size, 0)
+	vim.uv.fs_close(fd)
+	return data
+end
+
+-- Commit `ref` ("HEAD", "refs/...") points at in the worktree `dir`, read from
+-- the repository files so it costs no git process. Follows symbolic refs,
+-- packed refs and `.git` files; nil when it cannot be resolved this way.
+function M.rev_of(dir, ref)
+	if type(dir) ~= "string" or dir == "" then
+		return nil
+	end
+	-- Plain concatenation, not joinpath: this runs for every plugin at once.
+	local gitdir = dir .. "/.git"
+	local common = gitdir
+	local content = M.read_file(gitdir .. "/" .. ref)
+	if not content then
+		-- Not in the usual place: `.git` may be a file pointing elsewhere (a
+		-- worktree or submodule), whose shared refs live in `commondir`.
+		local link = (M.read_file(gitdir) or ""):match("^gitdir: ([^\r\n]+)")
+		if link then
+			gitdir = link:match("^/") and link or (dir .. "/" .. link)
+			local shared = vim.trim(M.read_file(gitdir .. "/commondir") or "")
+			common = shared == "" and gitdir or shared:match("^/") and shared or (gitdir .. "/" .. shared)
+		end
+	end
+	for _ = 1, 5 do
+		content = content or M.read_file(gitdir .. "/" .. ref) or M.read_file(common .. "/" .. ref)
+		if not content then
+			local packed = "\n" .. (M.read_file(common .. "/packed-refs") or "")
+			return packed:match("\n(%x+) " .. vim.pesc(ref) .. "[\r\n]")
+		end
+		local target = content:match("^ref: ([^\r\n]+)")
+		if not target then
+			return content:match("^(%x+)%s*$")
+		end
+		ref, content = target, nil
+	end
+end
+
+-- Identifies the last successful `git fetch` in `dir`, or nil. Every fetch starts by
+-- emptying FETCH_HEAD and fills it only once upstream has answered, so a changed
+-- value proves that one succeeded meanwhile.
+function M.fetch_mark(dir)
+	local st = vim.uv.fs_stat((dir or "") .. "/.git/FETCH_HEAD")
+	return st and st.size > 0 and ("%d:%d.%d"):format(st.ino, st.mtime.sec, st.mtime.nsec) or nil
+end
+
+-- True when `plugin` sits exactly on the upstream commit last fetched.
+function M.at_upstream(plugin)
+	local head = M.rev_of(plugin.dir, "HEAD")
+	local ref = "refs/remotes/origin/" .. (plugin.branch or "HEAD")
+	return head ~= nil and head == M.rev_of(plugin.dir, ref)
+end
+
 function M.upstream_ref(plugin, dir, git_fn, cb)
 	if plugin.branch then
 		return cb("origin/" .. plugin.branch)
 	end
-	if plugin.tag or plugin.commit or plugin.version or plugin.sem_version then
+	if M.is_pinned(plugin) then
 		return cb(nil)
 	end
 	git_fn(plugin, { "symbolic-ref", "--short", "refs/remotes/origin/HEAD" }, dir, function(code, out)

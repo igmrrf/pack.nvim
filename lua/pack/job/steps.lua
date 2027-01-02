@@ -3,7 +3,9 @@
 --   failure (ok=false): install/build -> base status "error"; update -> base
 --     status untouched and the behind badge kept (still outdated).
 --   success: install -> base "installed" if it was missing/error and the
---     directory exists; update -> behind=0, outdated detail cleared.
+--     directory exists; update -> behind=0, outdated detail cleared. Stored
+--     for later sessions only when upstream was asked: result.fetched, or by
+--     default changed=true (an update moves nothing without fetching first).
 --   changed=true (the worktree moved), in order:
 --     lockfile entry (result.lockfile: background-git adapters only -- native
 --     vim.pack records its own), submodules (when .gitmodules exists), build
@@ -121,7 +123,11 @@ function M.run(kind, name, rec, result, set_phase, done)
 		end
 	elseif kind == "update" then
 		state.set_behind(name, 0)
-		state.set_outdated_detail(name, {})
+		local fetched = result.fetched
+		if fetched == nil then
+			fetched = result.changed == true
+		end
+		state.set_outdated_detail(name, { fetched = fetched })
 	end
 
 	if not result.changed or kind == "build" then

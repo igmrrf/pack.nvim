@@ -1,4 +1,6 @@
 local persist = require("pack.persist")
+local checks = require("pack.state.checks")
+local git = require("pack.async.git")
 
 local M = {}
 
@@ -130,6 +132,7 @@ end
 
 function M.remove_plugin(name)
 	persist.set_disabled(name, false)
+	checks.forget(name)
 	if M.plugins[name] then
 		M.plugins[name] = nil
 		M.generation = M.generation + 1
@@ -168,23 +171,104 @@ function M.set_behind(name, behind)
 	if not M.plugins[name] then
 		return
 	end
-	M.plugins[name].behind = behind
-	M.plugins[name].checked_at = os.time()
+	local p = M.plugins[name]
+	p.behind = behind
+	p.checked_at = os.time()
+	p.check_failed_at = nil
+	p.check_restored = nil
 end
 
+local DETAIL_FIELDS = { "revision_before", "revision_after", "upstream_branch", "pending_commits" }
+
+-- Completes a check begun with set_behind, and stores it for later sessions.
+-- detail.head is the commit the check compared. An update job reporting "nothing
+-- left" has none: its result is stored only if it really fetched (detail.fetched)
+-- and HEAD is the fetched upstream commit; after e.g. :Pack restore it is not.
+-- fetched=false: nobody asked upstream, so this was no check and delays none.
 function M.set_outdated_detail(name, detail)
 	if not M.plugins[name] then
 		return
 	end
 	local p = M.plugins[name]
-	p.revision_before = detail.revision_before
-	p.revision_after = detail.revision_after
-	p.upstream_branch = detail.upstream_branch
-	p.pending_commits = detail.pending_commits
+	for _, field in ipairs(DETAIL_FIELDS) do
+		p[field] = detail[field]
+	end
 	-- Probe-level error (e.g. a failed upstream fetch). Kept separate from the
 	-- plugin's load `status` so a read-only outdated check can surface a problem
 	-- without disabling the plugin. Cleared when a later check passes ({}).
 	p.outdated_error = detail.error
+	p.check_head = detail.head or (detail.fetched and git.at_upstream(p) and git.rev_of(p.dir, "HEAD")) or nil
+	if detail.fetched == false then
+		p.checked_at = nil
+	end
+	if p.check_head then
+		checks.put(p, p.check_head)
+	else
+		checks.forget(name)
+	end
+end
+
+-- A check that did not complete: remember when, so it is not repeated at once,
+-- and leave behind/checked_at and the details of the last good check alone.
+function M.set_check_failed(name, err)
+	local p = M.plugins[name]
+	if not p then
+		return
+	end
+	p.check_failed_at = os.time()
+	p.outdated_error = err
+	checks.put(p, p.check_head or git.rev_of(p.dir, "HEAD"))
+end
+
+-- refresh_check for the plugins in `names` (nil = all) that no job owns. Called
+-- by whatever is about to act on check results, rather than at startup, where
+-- nothing needs them and reading every plugin's HEAD would cost time.
+function M.refresh_checks(names)
+	for _, name in ipairs(names or vim.tbl_keys(M.plugins)) do
+		local p = M.plugins[name]
+		if p and not require("pack.status").is_busy(p) then
+			M.refresh_check(p)
+		end
+	end
+end
+
+-- Bring what `p` knows about its upstream in line with the disk: drop a result
+-- for a commit it has since left, and take over a newer stored one. Reads
+-- files only, never runs git.
+function M.refresh_check(p)
+	local entry = checks.get(p)
+	if not (entry or p.check_head) then
+		return
+	end
+	local head = git.rev_of(p.dir, "HEAD")
+	local function clear()
+		p.behind, p.checked_at, p.check_head, p.check_restored = nil, nil, nil, nil
+		for _, field in ipairs(DETAIL_FIELDS) do
+			p[field] = nil
+		end
+	end
+	if p.check_head and head and head ~= p.check_head then
+		clear()
+		p.check_failed_at, p.outdated_error = nil, nil
+	end
+	if not entry or entry.head ~= head then
+		return
+	end
+	if (entry.checked_at or 0) > (p.checked_at or 0) then
+		clear()
+		p.check_failed_at, p.outdated_error = nil, nil
+		-- An old "up to date" is no longer known to be true, and sync skips
+		-- plugins at 0: leave those never checked. An old "N behind" still holds.
+		if entry.behind > 0 or require("pack.async.queue").in_cooldown(entry.checked_at) then
+			p.behind, p.checked_at, p.check_head, p.check_restored = entry.behind, entry.checked_at, head, true
+			for _, field in ipairs(DETAIL_FIELDS) do
+				p[field] = entry[field]
+			end
+		end
+	end
+	if (entry.failed_at or 0) > math.max(p.check_failed_at or 0, p.checked_at or 0) then
+		p.check_failed_at, p.outdated_error = entry.failed_at, entry.error
+	end
 end
 
 -- Refresh installed-status / on-disk path / recorded revision from what native

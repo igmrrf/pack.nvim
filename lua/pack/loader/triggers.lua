@@ -104,11 +104,19 @@ function M.setup_triggers(p, load_cb)
 	end
 end
 
+-- Delete an augroup that may not exist. Deleting an unknown group by name
+-- leaves E367 in v:errmsg inside :silent! even under pcall, so resolve the
+-- name to an id first (clear=false returns the existing group, or an empty
+-- new one) and delete that.
+local function del_augroup(name)
+	vim.api.nvim_del_augroup_by_id(vim.api.nvim_create_augroup(name, { clear = false }))
+end
+
 -- Tear down triggers when plugin loads or is disabled.
 function M.remove_triggers(p)
-	pcall(vim.api.nvim_del_augroup_by_name, "pack_trigger_" .. p.name)
+	del_augroup("pack_trigger_" .. p.name)
 	-- ft-scoped keys watchers (placeholder or post-load rebind).
-	pcall(vim.api.nvim_del_augroup_by_name, "pack_trigger_keys_ft_" .. p.name)
+	del_augroup("pack_trigger_keys_ft_" .. p.name)
 
 	if p.cmd then
 		local cmds = type(p.cmd) == "table" and p.cmd or { p.cmd }

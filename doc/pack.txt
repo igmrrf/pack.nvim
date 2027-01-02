@@ -49,9 +49,14 @@ Add this snippet to the top of your `init.lua`:
     vim.g.maplocalleader = " "
 
     -- Bootstrap pack.nvim using Neovim's native vim.pack
-    vim.pack.add({
+    -- (pcall: one incomplete plugin clone makes this call fail; setup() then
+    -- repairs it)
+    local ok, err = pcall(vim.pack.add, {
       { src = "https://github.com/igmrrf/pack.nvim", branch = "main" },
     })
+    if not ok then
+      vim.notify("vim.pack.add failed: " .. tostring(err), vim.log.levels.WARN)
+    end
     vim.cmd.packadd("pack.nvim")
 
     -- Initialize pack.nvim with options and plugin specs
@@ -170,6 +175,14 @@ Options:
                      instead of raising. When a plugin with pending commits
                      is left at the same HEAD, pack.nvim keeps its "behind"
                      badge and pending commits and warns.
+    `auto_restart`   false (default), true or "prompt". Restarts Neovim with
+                     |:restart| once an install batch has finished, build
+                     hooks included, and you are in Normal mode. "prompt"
+                     asks first. Never restarts with modified buffers or
+                     running terminal jobs (you get a notice instead),
+                     without a UI, or when nothing was installed; true
+                     restarts at most once for the same plugin. A GUI must
+                     handle |ui-event-restart|.
 
 ==============================================================================
 COMMANDS                                                         *pack-commands*
@@ -233,6 +246,16 @@ In the `:Pack` dashboard, you can use the following default mappings:
 
 Each tab also displays a contextual quick help bar at the bottom.
 
+                                                         *pack-outdated-checks*
+Outdated checks run when the dashboard or its Updates tab is opened, and with
+`c`. A plugin is checked at most once every 5 minutes, also across restarts
+and after a failed check; when nothing is due, `c` says so. Plugins pinned
+with `tag`, `commit` or `version` are not fetched. If a server rate-limits a
+request, the rest of the batch is skipped with one notice. An update that could
+not reach upstream does not count as a check. Results are kept in
+"nvim-pack-outdated.json" (|stdpath()| "state"). Deleting that file is safe
+and allows a new check in the next session.
+
 ==============================================================================
 LUA API                                                                *pack-api*
 
@@ -265,6 +288,39 @@ pack.nvim includes a built-in lualine.nvim extension:
       extensions = { "pack" },
     })
 <
+
+==============================================================================
+INCOMPLETE CLONES                                       *pack-incomplete-clones*
+
+An install that was interrupted can leave a plugin directory without a commit.
+`setup()` deletes such a clone and installs the plugin again. If the directory
+holds other files or work of your own, it is moved to
+"pack.nvim/broken/<name>-<time>" (|stdpath()| "state") and never deleted;
+remove it yourself when you no longer need it. A warning names every plugin.
+
+pack.nvim leaves an incomplete clone alone, and says so, when:
+- a `git clone` for it is still running (quitting Neovim during an install
+  does not stop it), or it was written to in the last 30 seconds. Restart
+  Neovim later.
+- the process list is not available (`ps` is needed), or git cannot check the
+  clone. Delete the directory to install the plugin again.
+- its upstream has no commits yet.
+- it may be a repository of your own that has no commit yet. pack.nvim takes a
+  directory for a failed install only if it looks like a `git clone` that
+  never finished, or if one of your specs installs a plugin there; once it
+  holds files or other work, its "origin" must also be that plugin's URL.
+  Local (`dir =`) plugins are never touched, wherever and whenever you
+  register them. `:Pack clean` and `:Pack sync` skip such a directory too:
+  delete it yourself if you do not need it.
+The other plugins load in all of these cases.
+
+Two limits come from calling native `vim.pack.add()` BEFORE `setup()`, as in
+|pack-setup|:
+- Native itself fails on an incomplete clone that has no lockfile entry.
+  Keep the `pcall` from |pack-setup| around that call: without it, the error
+  ends your init.lua before pack.nvim can repair anything.
+- The repaired plugin is installed at its newest revision, not at the one in
+  the lockfile.
 
 ==============================================================================
 KNOWN LIMITATIONS                                            *pack-limitations*

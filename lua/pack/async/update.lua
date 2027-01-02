@@ -25,6 +25,7 @@
 local state = require("pack.state")
 local job = require("pack.job")
 local bg_git = require("pack.async.bg_git")
+local git = require("pack.async.git")
 
 local M = {}
 
@@ -187,13 +188,14 @@ function M.update_plugins(names)
 		end
 	end
 	local function run_native(batch)
-		local call, unknown, before = {}, {}, {}
+		local call, unknown, before, mark = {}, {}, {}, {}
 		for _, name in ipairs(batch) do
 			via_native[name] = not merged[name]
 			job.start(id, name)
 			local knows, get_err = native.knows(pack, name)
 			if knows then
 				table.insert(call, name)
+				mark[name] = git.fetch_mark(plugins[name].dir)
 				if had_pending[name] and not merged[name] then
 					before[name] = native.head(plugins[name])
 				end
@@ -223,9 +225,10 @@ function M.update_plugins(names)
 				table.insert(stuck, name)
 				job.finish(id, name, { ok = false, err = "HEAD did not move" })
 			else
-				-- Returned without PackChanged and nothing was pending: a no-op.
-				-- A no-op when PackChanged already finished it (changed=true).
-				job.finish(id, name, { ok = true, changed = false })
+				-- No PackChanged and nothing was pending: up to date, or native could
+				-- not fetch, which it only logs. No-op when PackChanged finished it.
+				local now = git.fetch_mark(plugins[name].dir)
+				job.finish(id, name, { ok = true, changed = false, fetched = now ~= nil and now ~= mark[name] })
 			end
 		end
 		native.warn(stuck, unknown)
@@ -272,7 +275,7 @@ function M.update_plugins(names)
 				merged[name] = true
 				table.insert(native_names, name)
 			elseif ok then
-				job.finish(id, name, { ok = true, changed = false })
+				job.finish(id, name, { ok = true, changed = false, fetched = true })
 			else
 				vim.notify(
 					"pack: background update failed for " .. name .. " - see the plugin's log",

@@ -17,6 +17,10 @@ M.max_log_lines = 500
 -- process on timeout and still invokes on_exit (non-zero code).
 M.git_timeout = 60000
 
+-- How long (s) after an outdated check, completed or failed, a plugin is not
+-- fetched again. Results are stored, so this also holds across restarts.
+M.outdated_cooldown = 300
+
 -- How long (ms) an update job waits for native's PackChanged(update) before
 -- its timer finishes still-running native members (native is silent for a
 -- no-op update).
@@ -35,12 +39,12 @@ local update_mod = require("pack.async.update")
 local build_mod = require("pack.async.build")
 
 M.max_concurrency = queue_mod.max_concurrency
-M.outdated_cooldown = queue_mod.outdated_cooldown
 
 M.parse_behind_count = git_mod.parse_behind_count
 M.parse_revision_pair = git_mod.parse_revision_pair
 M.parse_upstream_branch_name = git_mod.parse_upstream_branch_name
 M.parse_pending_commits = git_mod.parse_pending_commits
+M.is_throttled = git_mod.is_throttled
 
 function M.upstream_ref(plugin, dir, cb)
 	return git_mod.upstream_ref(plugin, dir, runtime.git, cb)
@@ -57,6 +61,11 @@ end
 
 function M.check_all_outdated()
 	return check_mod.check_all_outdated()
+end
+
+-- The same, asked for by the user: says so when nothing is due.
+function M.check_now()
+	return check_mod.check_now()
 end
 
 function M.run_queued(items, worker, limit)
@@ -93,6 +102,7 @@ end
 -- Update plugins via native vim.pack (force=true: the dashboard IS the
 -- confirmation). Busy plugins are skipped with a notice. Returns the job id.
 function M.update_plugins(names)
+	require("pack.state").refresh_checks(names) -- another session may have updated them
 	return update_mod.update_plugins(names)
 end
 
@@ -126,6 +136,7 @@ function M.setup_build_hooks()
 end
 
 function M.show_diff()
+	require("pack.state").refresh_checks()
 	return require("pack.async.diff").show_diff()
 end
 

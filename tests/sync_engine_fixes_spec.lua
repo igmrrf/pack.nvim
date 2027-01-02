@@ -886,7 +886,7 @@ describe("engine fixes", function()
 			pack.native_pack.get = function(names)
 				for _, n in ipairs(names) do
 					if n == "pinned" then
-						error("corrupt lockfile: unexpected token")
+						error("corrupt lockfile: unexpected token", 0) -- no position: the path may contain "restart"
 					end
 				end
 				return {}
