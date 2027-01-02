@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.11] - 2026-12-30
+## [0.1.11] - 2027-01-02
 ### Added
 
 - `auto_restart` option (`false` by default, `true`, or `"prompt"`): restart Neovim with `:restart` once an install batch, including build hooks, has finished. Unsaved buffers and running terminal jobs are never discarded: you get a notice instead. Batches in which nothing was installed never restart, and `true` restarts at most once for the same plugin.
