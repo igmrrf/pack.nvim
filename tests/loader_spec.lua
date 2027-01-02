@@ -109,13 +109,13 @@ describe("pack.loader triggers", function()
     assert.is_nil(commands["CollisionCmd"])
   end)
 
-  it("does not pass non-keymap fields (e.g. a lazy.nvim-style per-key `ft`) through to vim.keymap.set", function()
-    local p = make_plugin({ keys = { { "<F20>", ":Noop<CR>", ft = "markdown", desc = "noop" } } })
+  it("does not pass non-keymap fields (e.g. a lazy.nvim-style per-key `id`) through to vim.keymap.set", function()
+    local p = make_plugin({ keys = { { "<F20>", ":Noop<CR>", id = "noop_id", desc = "noop" } } })
     local ok, err = pcall(loader.setup_triggers, p)
     assert.is_true(ok, "a keys entry with a non-keymap field must not error: " .. tostring(err))
 
-    -- Scoping comes from the PLUGIN-level ft only; an entry-level field is
-    -- dropped (not forwarded to vim.keymap.set) and the map binds globally.
+    -- The unknown field is dropped (not forwarded to vim.keymap.set) and the map
+    -- binds globally. A per-key `ft` is covered in filetype_keymaps_spec.lua.
     local map = vim.fn.maparg("<F20>", "n", false, true)
     assert.equals("noop", map.desc)
     loader.remove_triggers(p)

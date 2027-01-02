@@ -29,7 +29,8 @@ require("pack").setup({
       event = "BufReadPre *.md",            -- Load on specific Vim events (supports patterns)
       keys = {                              -- Load on keymap
         { "<leader>m", "<cmd>MegaToggle<cr>", desc = "Toggle Mega Plugin" },
-        { "M", function() require("mega.core").do_magic() end, mode = { "n", "x" } }
+        { "M", function() require("mega.core").do_magic() end, mode = { "n", "x" } },
+        { "<leader>mr", "<cmd>MegaRun<cr>", ft = "lua" } -- Only in Lua buffers (a key's `ft` never loads the plugin)
       },
       
       -- 4. Dependencies

@@ -48,17 +48,9 @@ end
 M._load_plugins = load_plugins
 
 -- Bulk-register keymaps: { { lhs, rhs, mode = "n"|{...}, desc = "...", ... }, ... }
+-- With `ft` (string or list), a key exists only in buffers of those filetypes.
 function M.map_keys(keys)
-	for _, k in ipairs(keys) do
-		local mode = k.mode or "n"
-		local opts = {}
-		for key, value in pairs(k) do
-			if type(key) == "string" and key ~= "mode" then
-				opts[key] = value
-			end
-		end
-		vim.keymap.set(mode, k[1], k[2], opts)
-	end
+	require("pack.loader.keys").map_keys(keys)
 end
 
 local function collect_native_specs(plugins_map)

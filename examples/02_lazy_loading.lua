@@ -51,6 +51,23 @@ require("pack").setup({
         { "<leader>pt", ":Pytest<CR>", desc = "Run pytest" },
         { "<leader>pr", mode = "n" }, -- bare keys stay gated too
       },
-    }
+    },
+
+    -- 6. Keymaps with their own filetypes
+    {
+      "user/runner.nvim",
+      -- No plugin-level `ft`: opening a file never loads this plugin, only
+      -- pressing one of its keys does.
+      keys = {
+        { "<leader>r", "<cmd>Run<cr>", ft = "lua", desc = "Run file" }, -- only in Lua buffers
+        { "<leader>r", "<cmd>RunModule<cr>", ft = { "python", "ruby" }, desc = "Run module" },
+        { "<leader>x", "<cmd>RunLast<cr>", desc = "Run last" }, -- everywhere
+      },
+    },
   }
+})
+
+-- The same `ft` field works for keys that belong to no plugin.
+require("pack").map_keys({
+  { "<leader>t", "<cmd>!go test ./...<cr>", ft = "go", desc = "Go tests" },
 })
